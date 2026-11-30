@@ -1,0 +1,13 @@
+{
+  "name": "dcic-flix26-ingestion-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "amqplib": "^0.10.5",
+    "mongodb": "^6.12.0"
+  }
+}

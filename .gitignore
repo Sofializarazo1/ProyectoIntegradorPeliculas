@@ -1,0 +1,36 @@
+# Environment files and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.token
+id_rsa*
+id_ed25519*
+.npmrc
+secrets/
+
+# Node.js and Next.js
+node_modules/
+**/node_modules/
+.next/
+**/.next/
+coverage/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Local data and container state
+mongodb_data/
+rabbitmq_data/
+docker-data/
+data/
+
+# Editor and operating-system files
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db

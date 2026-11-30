@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 64" role="img" aria-label="FLIX26 · DCIC Cine y Catálogo">
+  <rect x="4" y="10" width="52" height="44" rx="12" fill="#0D1F1E" stroke="#8FE3D4" stroke-width="3.5"/>
+  <path d="M25 23 41 32 25 41Z" fill="#8FE3D4"/>
+  <circle cx="49" cy="17" r="4" fill="#C9972F"/>
+  <text x="72" y="37" fill="#F1F4F2" font-family="Arial, sans-serif" font-size="24" font-weight="600" letter-spacing="4">FLIX</text>
+  <text x="144" y="37" fill="#8FE3D4" font-family="Arial, sans-serif" font-size="24" font-weight="600" letter-spacing="3">26</text>
+  <text x="73" y="52" fill="#9FB3AE" font-family="Arial, sans-serif" font-size="7" letter-spacing="2.2">DCIC · CINE &amp; CATÁLOGO</text>
+</svg>

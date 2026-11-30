@@ -1,0 +1,116 @@
+"use client";
+
+import { use, useCallback, useEffect, useState } from "react";
+import MoviePoster from "../../../components/MoviePoster";
+
+export default function MovieDetailPage({ params }) {
+  const { id } = use(params);
+  const [data, setData] = useState(null);
+  const [status, setStatus] = useState(null);
+  const [userId, setUserId] = useState("usr_0001");
+  const [rating, setRating] = useState(0);
+  const [comment, setComment] = useState("");
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const unlocked = Boolean(status?.data_cleaned && status?.recommender_ready);
+
+  const loadMovie = useCallback(async () => {
+    const response = await fetch(`/api/movies/${id}`, { cache: "no-store" });
+    if (!response.ok) throw new Error("No se pudo cargar la película.");
+    setData(await response.json());
+  }, [id]);
+
+  const loadStatus = useCallback(async () => {
+    const response = await fetch("/api/status", { cache: "no-store" });
+    if (response.ok) setStatus(await response.json());
+  }, []);
+
+  useEffect(() => {
+    loadMovie().catch((loadError) => setError(loadError.message));
+    loadStatus();
+    const poll = window.setInterval(() => {
+      loadStatus();
+      loadMovie().catch((loadError) => setError(loadError.message));
+    }, 2500);
+    const savedUser = window.localStorage.getItem("dcic-user-id");
+    if (savedUser && /^usr_(\d{4})$/.test(savedUser)) setUserId(savedUser);
+    return () => window.clearInterval(poll);
+  }, [loadMovie, loadStatus]);
+
+  async function submitInteraction(event) {
+    event.preventDefault();
+    setError("");
+    setMessage("");
+    setSubmitting(true);
+    try {
+      const response = await fetch("/api/interactions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_id: userId, movie_id: id, ...(rating ? { rating } : {}), ...(comment.trim() ? { comment: comment.trim() } : {}) })
+      });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "No se pudo enviar la reseña.");
+      setMessage("¡Recibido! Tu reseña está en proceso y aparecerá al guardarse.");
+      setRating(0);
+      setComment("");
+      window.setTimeout(() => loadMovie().catch((loadError) => setError(loadError.message)), 1000);
+    } catch (submitError) {
+      setError(submitError.message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (!data) return <main className="detail-page content-wrap"><p className="eyebrow"><a href="/">← VOLVER AL CATÁLOGO</a></p>{error ? <div className="empty-catalog">{error}</div> : <div className="loading-panel">Cargando película…</div>}</main>;
+  const { movie, reviews } = data;
+  return (
+    <main className="detail-page content-wrap">
+      <a className="back-link" href="/">← Volver al catálogo</a>
+      {!unlocked && <div className="curation-banner compact-banner"><span className="spinner" /><div><strong>{status?.data_cleaned ? "Preparando Recomendaciones" : "Curación de Datos en Proceso"}</strong><p>Podés explorar; las interacciones se habilitarán al finalizar la preparación.</p></div></div>}
+      <section className="detail-hero">
+        <MoviePoster src={movie.poster} title={movie.title} className="detail-poster" sizes="(max-width: 768px) 42vw, 260px" priority />
+        <div className="detail-copy">
+          <p className="eyebrow">{Array.isArray(movie.genres) ? movie.genres.join(" · ").toUpperCase() : "DCIC FLIX"}</p>
+          <h1>{movie.title}</h1>
+          <p className="detail-facts">{movie.year || "Año desconocido"}{movie.runtime ? ` · ${movie.runtime} min` : ""}{movie.rated ? ` · ${movie.rated}` : ""}</p>
+          {movie.plot && <p className="detail-plot">{movie.plot}</p>}
+          {movie.directors?.length > 0 && <p className="detail-director"><span>DIRECCIÓN</span>{movie.directors.join(", ")}</p>}
+          {movie.imdb?.rating && <p className="detail-rating">★ <strong>{movie.imdb.rating}</strong><span>IMDb</span></p>}
+        </div>
+      </section>
+      <section className="review-layout" aria-label="Reseñas y formulario de valoración">
+        <div>
+          <div className="section-heading review-heading"><div><p className="eyebrow">LO QUE DICE LA GENTE</p><h2>Reseñas<span className="accent-dot">.</span></h2></div><span className="review-count">{reviews?.length || 0} recientes</span></div>
+          <div className="review-list">
+            {reviews?.length ? reviews.map((review) => <article className="review-card" key={review._id}><div className="review-card-top"><strong>{review.user_name || review.user_id || "Espectador"}</strong><span>{review.rating ? `${"★".repeat(review.rating)}${"☆".repeat(5 - review.rating)}` : "Sin puntuación"}</span></div><p>{review.comment || "Dejó una puntuación sin comentario."}</p><time>{review.date ? new Date(review.date).toLocaleDateString("es-AR") : ""}</time></article>) : <div className="empty-note">Todavía no hay reseñas para esta película.</div>}
+          </div>
+        </div>
+        <aside className="review-form-wrap">
+          <form className="review-form" onSubmit={submitInteraction}>
+            <p className="eyebrow">TU OPINIÓN</p><h3>Deja tu reseña</h3>
+            <label className="form-label">Perfil
+              <span className="detail-user-picker"><span>usr_</span><input aria-label="Número de usuario" inputMode="numeric" maxLength={4} value={userId.slice(4)} onChange={(event) => {
+                const number = Math.min(Math.max(Number(event.target.value) || 1, 1), 2000);
+                const nextUser = `usr_${String(number).padStart(4, "0")}`;
+                setUserId(nextUser);
+                window.localStorage.setItem("dcic-user-id", nextUser);
+              }} /></span>
+            </label>
+            <fieldset className="rating-picker" disabled={!unlocked}>
+              <legend>Tu puntuación</legend>
+              <div>{[1, 2, 3, 4, 5].map((value) => <button type="button" className={value <= rating ? "selected" : ""} key={value} onClick={() => setRating(value)} aria-label={`${value} estrellas`}>★</button>)}</div>
+            </fieldset>
+            <label className="form-label">Comentario
+              <textarea value={comment} onChange={(event) => setComment(event.target.value)} maxLength={1000} rows={4} placeholder="¿Qué te pareció la película?" disabled={!unlocked} />
+            </label>
+            {!unlocked && <p className="form-hint">Disponible cuando termine la curación de datos.</p>}
+            {message && <p className="success-message" role="status">{message}</p>}
+            {error && <p className="error-message" role="alert">{error}</p>}
+            <button className="primary-button form-submit" type="submit" disabled={!unlocked || submitting || (!rating && !comment.trim())}>{submitting ? "Enviando…" : "Enviar reseña"} <span>→</span></button>
+          </form>
+        </aside>
+      </section>
+    </main>
+  );
+}

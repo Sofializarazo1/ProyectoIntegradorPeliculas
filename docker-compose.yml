@@ -1,0 +1,172 @@
+services:
+  mongodb:
+    image: mongo:latest
+    container_name: dcic-flix26-mongodb
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-}
+      MONGO_INITDB_DATABASE: ${MONGO_DATABASE:-peliculas-proyectos}
+    volumes:
+      - mongodb_data:/data/db
+      - ${DATASET_DIR:-./dataset}:/docker-entrypoint-initdb.d:ro
+    networks:
+      - backend-net
+    healthcheck:
+      test: ["CMD-SHELL", "if [ -n \"$$MONGO_INITDB_ROOT_USERNAME\" ]; then mongosh --quiet --username \"$$MONGO_INITDB_ROOT_USERNAME\" --password \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval 'db.adminCommand({ ping: 1 }).ok' >/dev/null; else mongosh --quiet --eval 'db.adminCommand({ ping: 1 }).ok' >/dev/null; fi"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: dcic-flix26-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-dcic}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-dcic}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - backend-net
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  backend-api:
+    build:
+      context: ./backend-api
+    container_name: dcic-flix26-backend-api
+    environment:
+      PORT: ${API_PORT:-3000}
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongodb:27017/${MONGO_DATABASE:-peliculas-proyectos}}
+      MONGODB_MAX_POOL_SIZE: ${MONGODB_MAX_POOL_SIZE:-20}
+      RABBITMQ_URI: ${RABBITMQ_URI:-amqp://${RABBITMQ_USER:-dcic}:${RABBITMQ_PASSWORD:-dcic}@rabbitmq:5672}
+      RABBITMQ_USER_INTERACTIONS_QUEUE: ${RABBITMQ_USER_INTERACTIONS_QUEUE:-user_interactions}
+      RECOMMENDATION_URL: ${RECOMMENDATION_URL:-http://recommendation-service:${RECOMMENDATION_PORT:-3100}}
+      RECOMMENDATION_TIMEOUT_MS: ${RECOMMENDATION_TIMEOUT_MS:-1000}
+    networks:
+      - backend-net
+      - frontend-net
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      recommendation-service:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/health').then(r=>r.ok?process.exit(0):process.exit(1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+
+  cleaning-agent:
+    build:
+      context: ./cleaning-agent
+    container_name: dcic-flix26-cleaning-agent
+    environment:
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongodb:27017/${MONGO_DATABASE:-peliculas-proyectos}}
+      RABBITMQ_URI: ${RABBITMQ_URI:-amqp://${RABBITMQ_USER:-dcic}:${RABBITMQ_PASSWORD:-dcic}@rabbitmq:5672}
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_API_URL: ${LLM_API_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434/api/generate}
+      DATASET_MIN_MOVIES: ${DATASET_MIN_MOVIES:-19800}
+      DATASET_MIN_REVIEWS: ${DATASET_MIN_REVIEWS:-61400}
+      CLEANING_BATCH_SIZE: ${CLEANING_BATCH_SIZE:-50}
+      CLEANING_CONCURRENT: ${CLEANING_CONCURRENT:-5}
+      CLEANING_TIMEOUT_MS: ${CLEANING_TIMEOUT_MS:-15000}
+    networks:
+      - backend-net
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ingestion-worker:
+    build:
+      context: ./ingestion-worker
+    container_name: dcic-flix26-ingestion-worker
+    environment:
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongodb:27017/${MONGO_DATABASE:-peliculas-proyectos}}
+      RABBITMQ_URI: ${RABBITMQ_URI:-amqp://${RABBITMQ_USER:-dcic}:${RABBITMQ_PASSWORD:-dcic}@rabbitmq:5672}
+      RABBITMQ_USER_INTERACTIONS_QUEUE: ${RABBITMQ_USER_INTERACTIONS_QUEUE:-user_interactions}
+    networks:
+      - backend-net
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      cleaning-agent:
+        condition: service_started
+    restart: unless-stopped
+
+  recommendation-service:
+    build:
+      context: ./recommendation-service
+    container_name: dcic-flix26-recommendation-service
+    environment:
+      PORT: ${RECOMMENDATION_PORT:-3100}
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongodb:27017/${MONGO_DATABASE:-peliculas-proyectos}}
+      MONGODB_MAX_POOL_SIZE: ${MONGODB_MAX_POOL_SIZE:-20}
+      RABBITMQ_URI: ${RABBITMQ_URI:-amqp://${RABBITMQ_USER:-dcic}:${RABBITMQ_PASSWORD:-dcic}@rabbitmq:5672}
+      RECOMMENDATION_LIMIT: ${RECOMMENDATION_LIMIT:-10}
+      RECOMMENDATION_NEIGHBORS: ${RECOMMENDATION_NEIGHBORS:-60}
+    networks:
+      - backend-net
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:' + (process.env.PORT || 3100) + '/health').then(r=>r.ok?process.exit(0):process.exit(1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: dcic-flix26-frontend
+    environment:
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      API_GATEWAY_URL: http://backend-api:${API_PORT:-3000}
+    ports:
+      - "${FRONTEND_PORT:-3001}:3000"
+    networks:
+      - frontend-net
+    depends_on:
+      backend-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>r.ok?process.exit(0):process.exit(1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 45s
+    restart: unless-stopped
+
+networks:
+  backend-net:
+    driver: bridge
+  frontend-net:
+    driver: bridge
+
+volumes:
+  mongodb_data:
+  rabbitmq_data:
