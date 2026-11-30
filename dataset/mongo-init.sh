@@ -5,6 +5,11 @@ echo "Initializing Database ${MONGO_INITDB_DATABASE:-peliculas-proyectos}"
 echo "========================================="
 database="${MONGO_INITDB_DATABASE:-peliculas-proyectos}"
 
+if [ "${MONGO_INITDB_SKIP_DATASET:-false}" = "true" ]; then
+    echo "Dataset import skipped by configuration."
+    exit 0
+fi
+
 # Decompress into /tmp so /docker-entrypoint-initdb.d can remain mounted read-only (:ro)
 gunzip -c /docker-entrypoint-initdb.d/movies.json.gz > /tmp/movies.json
 gunzip -c /docker-entrypoint-initdb.d/reviews.json.gz > /tmp/reviews.json

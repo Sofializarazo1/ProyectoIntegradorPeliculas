@@ -9,6 +9,7 @@ const batchSize = Number(process.env.CLEANING_BATCH_SIZE || 50);
 const concurrency = Number(process.env.CLEANING_CONCURRENT || 5);
 const timeoutMs = Number(process.env.CLEANING_TIMEOUT_MS || 15000);
 const provider = (process.env.LLM_PROVIDER || "gemini").toLowerCase();
+const preserveExistingData = process.env.MONGODB_PRESERVE_EXISTING_DATA === "true";
 const apiKey = process.env.LLM_API_KEY || "";
 const model = process.env.LLM_MODEL || "gemini-2.5-flash";
 const llmApiUrl = process.env.LLM_API_URL || "";
@@ -431,8 +432,14 @@ async function main() {
   console.log(`Rating inference configured: provider=${provider}, model=${model}, api_key=${apiKey ? "configured" : "not configured"}`);
   await connectMongo();
   await connectRabbit();
-  await waitForImport();
   const stateCollection = db.collection("system_state");
+  if (preserveExistingData) {
+    const existingState = await stateCollection.findOne({ _id: "system_state" });
+    if (existingState?.data_cleaned !== true) {
+      throw new Error("Preserving existing MongoDB data requires system_state.data_cleaned=true; cleaning was not started");
+    }
+  }
+  await waitForImport();
   const state = await stateCollection.findOne({ _id: "system_state" });
   if (state && state.data_cleaned === true) {
     console.log("Warm Start: cleaning already complete; emitting confirmation");

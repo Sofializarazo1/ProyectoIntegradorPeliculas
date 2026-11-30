@@ -6,6 +6,7 @@ services:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-}
       MONGO_INITDB_DATABASE: ${MONGO_DATABASE:-peliculas-proyectos}
+      MONGO_INITDB_SKIP_DATASET: ${MONGO_INITDB_SKIP_DATASET:-false}
     volumes:
       - mongodb_data:/data/db
       - ${DATASET_DIR:-./dataset}:/docker-entrypoint-initdb.d:ro
@@ -74,6 +75,7 @@ services:
     environment:
       MONGODB_URI: ${MONGODB_URI:-mongodb://mongodb:27017/${MONGO_DATABASE:-peliculas-proyectos}}
       RABBITMQ_URI: ${RABBITMQ_URI:-amqp://${RABBITMQ_USER:-dcic}:${RABBITMQ_PASSWORD:-dcic}@rabbitmq:5672}
+      MONGODB_PRESERVE_EXISTING_DATA: ${MONGODB_PRESERVE_EXISTING_DATA:-false}
       LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_API_URL: ${LLM_API_URL:-}
