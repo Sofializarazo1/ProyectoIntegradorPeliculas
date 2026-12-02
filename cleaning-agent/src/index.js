@@ -1,56 +1,38 @@
 const amqp = require("amqplib");
 const { MongoClient, ObjectId } = require("mongodb");
-const {
-  createBatchPrompt,
-  isDailyQuotaExceeded,
-  isRequestTimeout,
-  parseBatchRatings,
-  splitIntoBatches
-} = require("./rating-batch");
+const { splitIntoBatches } = require("./rating-batch");
+const { buildProviderConfigs, createBatchInference } = require("./llm-client");
+const { buildRatingStatistics, imputeStatistically } = require("./rating-statistics");
 
 const mongoUri = process.env.MONGODB_URI;
 const rabbitUri = process.env.RABBITMQ_URI;
 const minMovies = Number(process.env.DATASET_MIN_MOVIES || 19800);
 const minReviews = Number(process.env.DATASET_MIN_REVIEWS || 61400);
 const provider = (process.env.LLM_PROVIDER || "gemini").toLowerCase();
-const configuredConcurrency = Number.parseInt(process.env.CLEANING_CONCURRENT || "2", 10);
-const concurrency = Number.isInteger(configuredConcurrency) && configuredConcurrency > 0
-  ? Math.min(configuredConcurrency, 3)
-  : 2;
-const configuredBatchSize = Number.parseInt(process.env.LLM_BATCH_SIZE || "150", 10);
-const llmBatchSize = Number.isInteger(configuredBatchSize) && configuredBatchSize > 0
-  ? Math.min(configuredBatchSize, 150)
-  : 150;
-const configuredGeminiInterval = Number.parseInt(process.env.GEMINI_MIN_REQUEST_INTERVAL_MS || "12500", 10);
-const geminiRequestIntervalMs = Number.isInteger(configuredGeminiInterval) && configuredGeminiInterval > 0
-  ? configuredGeminiInterval
-  : 12500;
+const configuredBatchSize = Number.parseInt(process.env.LLM_BATCH_SIZE || "12", 10);
+const llmBatchSize = Number.isInteger(configuredBatchSize)
+  ? Math.min(Math.max(configuredBatchSize, 10), 15)
+  : 12;
 const timeoutMs = Number(process.env.CLEANING_TIMEOUT_MS || 120000);
 const preserveExistingData = process.env.MONGODB_PRESERVE_EXISTING_DATA === "true";
-const apiKey = process.env.LLM_API_KEY || "";
-const model = process.env.LLM_MODEL || "gemini-3.5-flash";
-const llmApiUrl = process.env.LLM_API_URL || "";
-const ollamaUrl = process.env.OLLAMA_URL || "http://host.docker.internal:11434/api/generate";
-const supportedProviders = new Set(["none", "gemini", "openai", "openai-compatible", "ollama"]);
+const configuredMinimumStatisticalHistory = Number.parseInt(process.env.STATISTICAL_MIN_HISTORY || "3", 10);
+const minimumStatisticalHistory = Number.isInteger(configuredMinimumStatisticalHistory)
+  ? Math.max(3, configuredMinimumStatisticalHistory)
+  : 3;
+const configuredMaximumStatisticalStandardDeviation = Number(process.env.STATISTICAL_MAX_STDDEV || 1);
+const maximumStatisticalStandardDeviation = Number.isFinite(configuredMaximumStatisticalStandardDeviation) &&
+  configuredMaximumStatisticalStandardDeviation >= 0
+  ? configuredMaximumStatisticalStandardDeviation
+  : 1;
+const providers = buildProviderConfigs(process.env);
+const inferBatchForRun = createBatchInference(providers, { timeoutMs });
 
 let mongoClient;
 let db;
 let rabbitConnection;
 let rabbitChannel;
-let lastGeminiRequestAt = 0;
-let geminiRequestQueue = Promise.resolve();
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-
-async function waitForGeminiRequestSlot() {
-  const scheduledRequest = geminiRequestQueue.then(async () => {
-    const delay = Math.max(0, lastGeminiRequestAt + geminiRequestIntervalMs - Date.now());
-    if (delay > 0) await wait(delay);
-    lastGeminiRequestAt = Date.now();
-  });
-  geminiRequestQueue = scheduledRequest.catch(() => {});
-  await scheduledRequest;
-}
 
 function mongoIdString(value) {
   if (typeof value === "string") return value.toLowerCase();
@@ -222,190 +204,79 @@ function localLexiconRating(comment) {
   return { rating: 3, justification: "Local lexicon found neutral or insufficient sentiment." };
 }
 
-async function requestWithTimeout(url, options) {
-  if (provider === "gemini") await waitForGeminiRequestSlot();
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...options, signal: controller.signal });
-  } finally {
-    clearTimeout(timeout);
-  }
-}
+const ratingNeedsImputationFilter = {
+  $or: [
+    { rating: null },
+    { rating: { $exists: false } },
+    { rating: { $type: "string" } },
+    { rating: { $lt: 1 } },
+    { rating: { $gt: 5 } }
+  ]
+};
 
-function llmRetryDelay(response, attempt, errorMessage = "") {
-  const retryAfter = response?.headers?.get("retry-after");
-  const hasRetryAfter = typeof retryAfter === "string" && retryAfter.trim().length > 0;
-  const retryAfterSeconds = hasRetryAfter ? Number(retryAfter) : Number.NaN;
-  const retryAfterDate = hasRetryAfter ? Date.parse(retryAfter) : Number.NaN;
-  let serverDelay = Number.isFinite(retryAfterSeconds)
-    ? retryAfterSeconds * 1000
-    : (Number.isNaN(retryAfterDate) ? null : retryAfterDate - Date.now());
-  if (serverDelay === null && errorMessage) {
-    const retryIn = errorMessage.match(/retry in\s+((?:[\d.]+h)?(?:[\d.]+m)?[\d.]+s)\b/i);
-    if (retryIn) {
-      serverDelay = [...retryIn[1].matchAll(/([\d.]+)(h|m|s)/gi)]
-        .reduce((total, [, value, unit]) => {
-          const multiplier = unit.toLowerCase() === "h" ? 3600000 : unit.toLowerCase() === "m" ? 60000 : 1000;
-          return total + Number(value) * multiplier;
-        }, 0);
-    } else {
-      const shortRetryIn = errorMessage.match(/retry in\s+([\d.]+)\s*(ms|milliseconds|s|sec|seconds)\b/i);
-      if (shortRetryIn) {
-        const duration = Number(shortRetryIn[1]);
-        serverDelay = /^m/i.test(shortRetryIn[2]) ? duration : duration * 1000;
-      }
-    }
-  }
-  const delay = serverDelay === null
-    ? Math.min(1000 * (2 ** attempt), 30000)
-    : Math.min(Math.max(serverDelay, 0), 60000);
-  return delay + Math.floor(Math.random() * 250);
-}
-
-async function requestLlmWithRetry(url, options) {
-  const maxRetries = 4;
-  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    let response;
-    try {
-      response = await requestWithTimeout(url, options);
-    } catch (error) {
-      if (isRequestTimeout(error)) {
-        throw new Error(`LLM request timed out after ${timeoutMs}ms; retry skipped to avoid duplicate provider requests`);
-      }
-      if (attempt === maxRetries) throw error;
-      const delay = llmRetryDelay(null, attempt);
-      console.warn(`LLM request failed; retry ${attempt + 1}/${maxRetries} in ${delay}ms`);
-      await wait(delay);
-      continue;
-    }
-    if (response.ok) return response;
-    const errorPayload = await response.json().catch(() => null);
-    const errorMessage = typeof errorPayload?.error?.message === "string"
-      ? errorPayload.error.message
-      : "";
-    const retryableStatus = response.status === 429 || response.status >= 500;
-    const dailyQuotaExceeded = isDailyQuotaExceeded(response.status, errorMessage);
-    if (dailyQuotaExceeded || !retryableStatus || attempt === maxRetries) {
-      const detail = errorMessage ? `: ${errorMessage}` : "";
-      throw new Error(`LLM returned ${response.status}${detail}`);
-    }
-    const delay = llmRetryDelay(response, attempt, errorMessage);
-    console.warn(`LLM returned ${response.status}; retry ${attempt + 1}/${maxRetries} in ${delay}ms`);
-    await wait(delay);
-  }
-  throw new Error("LLM request retries exhausted");
-}
-
-async function llmRatingsBatch(reviews) {
-  const prompt = createBatchPrompt(reviews);
-  let response;
-  if (provider === "gemini") {
-    response = await requestLlmWithRetry(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey
-        },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: "OBJECT",
-              properties: {
-                ratings: {
-                  type: "ARRAY",
-                  items: {
-                    type: "OBJECT",
-                    properties: {
-                      index: { type: "INTEGER" },
-                      rating: { type: "INTEGER" },
-                      justification: { type: "STRING" }
-                    },
-                    required: ["index", "rating", "justification"]
-                  }
-                }
-              },
-              required: ["ratings"]
-            },
-            temperature: 0
-          }
-        })
-      }
-    );
-  } else if (provider === "openai" || provider === "openai-compatible") {
-    const endpoint = llmApiUrl || (provider === "openai" ? "https://api.openai.com/v1/chat/completions" : "");
-    if (!endpoint) throw new Error("LLM_API_URL is required for openai-compatible");
-    const headers = { "Content-Type": "application/json" };
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    const body = {
-      model,
-      messages: [{ role: "user", content: prompt }]
-    };
-    if (provider === "openai") body.response_format = { type: "json_object" };
-    response = await requestLlmWithRetry(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body)
-    });
-  } else if (provider === "ollama") {
-    response = await requestLlmWithRetry(ollamaUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, prompt, format: "json", stream: false })
-    });
-  } else {
-    throw new Error(`Unsupported LLM_PROVIDER: ${provider}`);
-  }
-  if (!response.ok) throw new Error(`LLM returned ${response.status}`);
-  const data = await response.json();
-  let text;
-  if (provider === "gemini") text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  else if (provider === "openai" || provider === "openai-compatible") text = data?.choices?.[0]?.message?.content;
-  else text = data?.response;
-  return parseBatchRatings(text, reviews.length).map((result, index) => ({
-    ...result,
-    review: reviews[index],
-    provider,
-    method: "llm",
-    model
-  }));
-}
-
-async function mapWithConcurrency(items, worker, workerCount = concurrency) {
-  let index = 0;
-  async function runner() {
-    while (index < items.length) {
-      const current = index++;
-      await worker(items[current], current);
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(workerCount, items.length) }, runner));
+async function ensureRatingImputationAudit(review, imputation) {
+  const documentId = mongoIdString(review._id) || String(review._id);
+  const before = Object.prototype.hasOwnProperty.call(imputation, "before")
+    ? imputation.before
+    : (review.rating === undefined ? null : review.rating);
+  const rule = imputation.method === "llm"
+    ? "llm_sentiment_imputation"
+    : imputation.method === "statistical"
+      ? "historical_statistical_imputation"
+      : "explicit_local_lexicon";
+  await db.collection("audit_logs").updateOne(
+    { category: "rating_imputation", document_id: documentId, method: imputation.method },
+    {
+      $set: {
+        category: "rating_imputation",
+        collection: "reviews",
+        document_id: documentId,
+        field: "rating",
+        before,
+        after: imputation.rating,
+        rule,
+        timestamp: new Date(),
+        llm_justification: imputation.justification,
+        imputation_reason: imputation.justification,
+        confidence: imputation.confidence,
+        provider: imputation.provider,
+        method: imputation.method,
+        model: imputation.model,
+        fallback_reason: imputation.fallback_reason
+      },
+      $setOnInsert: { _id: new ObjectId() }
+    },
+    { upsert: true }
+  );
 }
 
 async function saveRatingImputation(review, result) {
-  const documentId = mongoIdString(review._id) || String(review._id);
-  const before = review.rating === undefined ? null : review.rating;
-  await db.collection("reviews").updateOne({ _id: review._id }, { $set: { rating: result.rating } });
-  await addAudit(
-    "rating_imputation",
-    "reviews",
-    documentId,
-    "rating",
-    before,
-    result.rating,
-    result.method === "llm" ? "llm_sentiment_imputation" : "explicit_local_lexicon",
-    {
-      llm_justification: result.justification,
-      provider: result.provider,
-      method: result.method,
-      model: result.model,
-      fallback_reason: result.fallback_reason
-    }
+  const imputation = {
+    before: review.rating === undefined ? null : review.rating,
+    rating: result.rating,
+    justification: result.justification || result.reason,
+    confidence: result.confidence || null,
+    provider: result.provider,
+    method: result.method,
+    model: result.model || null,
+    fallback_reason: result.fallback_reason || null
+  };
+  const update = await db.collection("reviews").updateOne(
+    { _id: review._id, ...ratingNeedsImputationFilter },
+    { $set: { rating: imputation.rating, rating_imputation: imputation } }
   );
+  if (update.matchedCount === 0) return false;
+  await ensureRatingImputationAudit(review, imputation);
+  return true;
+}
+
+async function recoverRatingImputationAudits() {
+  const imputedReviews = await db.collection("reviews")
+    .find({ rating_imputation: { $exists: true } })
+    .toArray();
+  for (const review of imputedReviews) {
+    await ensureRatingImputationAudit(review, review.rating_imputation);
+  }
 }
 
 async function cleanMovies() {
@@ -517,17 +388,38 @@ async function cleanReviews(executionDate) {
     await addAudit("duplicate_vote", "reviews", review._id.toHexString(), "movie_id,user_id", key, key, "keep_most_recent_vote");
   }
 
-  const needingRating = await db.collection("reviews").find({
-    $or: [
-      { rating: null },
-      { rating: { $exists: false } },
-      { rating: { $type: "string" } },
-      { rating: { $lt: 1 } },
-      { rating: { $gt: 5 } }
-    ]
-  }).toArray();
+  await recoverRatingImputationAudits();
+  const [movies, validRatings, needingRating] = await Promise.all([
+    db.collection("movies").find({}, {
+      projection: { _id: 1, title: 1, genres: 1 }
+    }).toArray(),
+    db.collection("reviews").find({
+      rating: { $gte: 1, $lte: 5 },
+      rating_imputation: { $exists: false }
+    }, {
+      projection: { user_id: 1, movie_id: 1, rating: 1 }
+    }).toArray(),
+    db.collection("reviews").find(ratingNeedsImputationFilter).toArray()
+  ]);
+  const moviesById = new Map(movies.map((movie) => [mongoIdString(movie._id), movie]));
+  const statistics = buildRatingStatistics(validRatings);
+  const ambiguousRatings = [];
+  let statisticalImputations = 0;
+  for (const review of needingRating) {
+    const statisticalResult = imputeStatistically(review, statistics, {
+      minimumHistory: minimumStatisticalHistory,
+      maximumStandardDeviation: maximumStatisticalStandardDeviation
+    });
+    if (statisticalResult) {
+      if (await saveRatingImputation(review, statisticalResult)) statisticalImputations += 1;
+    } else {
+      ambiguousRatings.push(review);
+    }
+  }
+  console.log(`Rating prefilter: ${statisticalImputations} statistical imputations; ${ambiguousRatings.length} ambiguous reviews remain`);
+
   if (provider === "none") {
-    await mapWithConcurrency(needingRating, async (review) => {
+    for (const review of ambiguousRatings) {
       const localResult = localLexiconRating(review.comment);
       await saveRatingImputation(review, {
         ...localResult,
@@ -536,15 +428,42 @@ async function cleanReviews(executionDate) {
         model: null,
         fallback_reason: "LLM_PROVIDER is explicitly set to none"
       });
-    });
+    }
   } else {
-    const batches = splitIntoBatches(needingRating, llmBatchSize);
+    if (ambiguousRatings.length > 0 && providers.length === 0) {
+      throw new Error("Ambiguous ratings remain but no LLM provider has configured credentials");
+    }
+    const batches = splitIntoBatches(ambiguousRatings, llmBatchSize);
     for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
       const batch = batches[batchIndex];
+      const reviewById = new Map();
+      const records = batch.map((review, reviewIndex) => {
+        const movie = moviesById.get(mongoIdString(review.movie_id));
+        const id = `r${reviewIndex + 1}`;
+        reviewById.set(id, review);
+        return {
+          id,
+          user_id: review.user_id,
+          item_id: mongoIdString(review.movie_id),
+          item_title: movie?.title || "",
+          categories: Array.isArray(movie?.genres) ? movie.genres : [],
+          review: review.comment || ""
+        };
+      });
       console.log(`Inferring ratings with LLM batch ${batchIndex + 1}/${batches.length} (${batch.length} reviews)`);
-      const results = await llmRatingsBatch(batch);
-      for (const result of results) {
-        await saveRatingImputation(result.review, result);
+      const { provider: activeProvider, model, ratings } = await inferBatchForRun(records);
+      console.log(`Batch ${batchIndex + 1} completed with provider ${activeProvider.name}`);
+      for (const result of ratings) {
+        const review = reviewById.get(result.id);
+        if (!review) throw new Error(`LLM returned an unknown review id ${result.id}`);
+        await saveRatingImputation(review, {
+          rating: result.imputed_rating,
+          confidence: result.confidence,
+          justification: result.reason,
+          provider: activeProvider.name,
+          method: "llm",
+          model
+        });
       }
     }
   }
@@ -556,14 +475,7 @@ async function cleanReviews(executionDate) {
 
 async function main() {
   if (!mongoUri || !rabbitUri) throw new Error("MONGODB_URI and RABBITMQ_URI are required");
-  if (!supportedProviders.has(provider)) throw new Error(`Unsupported LLM_PROVIDER: ${provider}`);
-  if ((provider === "gemini" || provider === "openai") && !apiKey) {
-    throw new Error(`LLM_API_KEY is required when LLM_PROVIDER=${provider}`);
-  }
-  if (provider === "openai-compatible" && !llmApiUrl) {
-    throw new Error("LLM_API_URL is required when LLM_PROVIDER=openai-compatible");
-  }
-  console.log(`Rating inference configured: provider=${provider}, model=${model}, api_key=${apiKey ? "configured" : "not configured"}, batch_size=${llmBatchSize}, request_interval_ms=${provider === "gemini" ? geminiRequestIntervalMs : "n/a"}`);
+  console.log(`Rating inference configured: strategy=${provider === "none" ? "explicit local lexicon" : "provider fallback"}, providers=${providers.map((item) => item.name).join(",") || "none"}, batch_size=${llmBatchSize}, timeout_ms=${timeoutMs}`);
   await connectMongo();
   await connectRabbit();
   const stateCollection = db.collection("system_state");

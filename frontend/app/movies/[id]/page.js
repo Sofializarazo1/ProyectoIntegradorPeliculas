@@ -3,6 +3,17 @@
 import { use, useCallback, useEffect, useState } from "react";
 import MoviePoster from "../../../components/MoviePoster";
 
+function formatReviewRating(rating) {
+  if (typeof rating !== "number" || !Number.isFinite(rating) || rating < 1 || rating > 5) {
+    return "Sin puntuación";
+  }
+  const fullStars = Math.floor(rating);
+  const halfStar = rating - fullStars >= 0.5 ? "½" : "";
+  const emptyStars = 5 - Math.ceil(rating);
+  const numericRating = Number.isInteger(rating) ? rating.toString() : rating.toFixed(1);
+  return `${"★".repeat(fullStars)}${halfStar}${"☆".repeat(emptyStars)} ${numericRating}/5`;
+}
+
 export default function MovieDetailPage({ params }) {
   const { id } = use(params);
   const [data, setData] = useState(null);
@@ -127,7 +138,7 @@ export default function MovieDetailPage({ params }) {
         <div>
           <div className="section-heading review-heading"><div><p className="eyebrow">LO QUE DICE LA GENTE</p><h2>Reseñas<span className="accent-dot">.</span></h2></div><span className="review-count">{reviews?.length || 0} recientes</span></div>
           <div className="review-list">
-            {reviews?.length ? reviews.map((review) => <article className="review-card" key={review._id}><div className="review-card-top"><strong>{review.user_name || review.user_id || "Espectador"}</strong><span>{review.rating ? `${"★".repeat(review.rating)}${"☆".repeat(5 - review.rating)}` : "Sin puntuación"}</span></div><p>{review.comment || "Dejó una puntuación sin comentario."}</p><time>{review.date ? new Date(review.date).toLocaleDateString("es-AR") : ""}</time></article>) : <div className="empty-note">Todavía no hay reseñas para esta película.</div>}
+            {reviews?.length ? reviews.map((review) => <article className="review-card" key={review._id}><div className="review-card-top"><strong>{review.user_name || review.user_id || "Espectador"}</strong><span>{formatReviewRating(review.rating)}</span></div><p>{review.comment || "Dejó una puntuación sin comentario."}</p><time>{review.date ? new Date(review.date).toLocaleDateString("es-AR") : ""}</time></article>) : <div className="empty-note">Todavía no hay reseñas para esta película.</div>}
           </div>
         </div>
         <aside className="review-form-wrap">

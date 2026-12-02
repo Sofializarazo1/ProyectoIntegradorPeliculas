@@ -1,0 +1,62 @@
+name: Cleaning with LLM
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cleaning:
+    runs-on: ubuntu-latest
+    environment: llm-manual
+    env:
+      LLM_PROVIDER_ORDER: gemini,groq,openrouter
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.LLM_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      LLM_PROVIDER: gemini
+      GEMINI_MODEL: gemini-2.5-flash
+      GROQ_MODEL: openai/gpt-oss-120b
+      OPENROUTER_MODEL: openai/gpt-oss-120b
+      LLM_BATCH_SIZE: "12"
+      CLEANING_TIMEOUT_MS: "120000"
+      STATISTICAL_MIN_HISTORY: "3"
+      STATISTICAL_MAX_STDDEV: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start MongoDB and RabbitMQ
+        run: docker compose up -d --build mongodb rabbitmq
+
+      - name: Run cleaner
+        run: docker compose run --build --rm cleaning-agent
+
+      - name: Wait for recommendation index
+        run: |
+          docker compose up -d --build recommendation-service
+          for attempt in $(seq 1 90); do
+            if docker compose exec -T recommendation-service node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3100) + '/health').then(response => response.ok ? process.exit(0) : process.exit(1)).catch(() => process.exit(1))"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Recommendation service did not become ready in 15 minutes."
+          exit 1
+
+      - name: Verify LLM audits and readiness
+        run: |
+          docker compose exec -T mongodb mongosh --quiet --eval '
+            const d = db.getSiblingDB("peliculas-proyectos");
+            const state = d.system_state.findOne({_id: "system_state"}) || {};
+            const llmAudits = d.audit_logs.countDocuments({category: "rating_imputation", method: "llm"});
+            const nullRatings = d.reviews.countDocuments({rating: null});
+            printjson({
+              data_cleaned: state.data_cleaned === true,
+              recommender_ready: state.recommender_ready === true,
+              llmAudits,
+              nullRatings
+            });
+            if (state.data_cleaned !== true || state.recommender_ready !== true || llmAudits === 0 || nullRatings !== 0) quit(1);
+          '

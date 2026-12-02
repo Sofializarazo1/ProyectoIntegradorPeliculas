@@ -97,7 +97,11 @@ async function createIndex() {
 
   for (const review of reviews) {
     const movieId = review.movie_id?.toString();
-    if (!movieId || !movieById.has(movieId) || !Number.isInteger(review.rating)) continue;
+    if (!movieId || !movieById.has(movieId) ||
+        typeof review.rating !== "number" ||
+        !Number.isFinite(review.rating) ||
+        review.rating < 1 ||
+        review.rating > 5) continue;
     const userHistory = histories.get(review.user_id) || new Map();
     userHistory.set(movieId, review.rating);
     histories.set(review.user_id, userHistory);
