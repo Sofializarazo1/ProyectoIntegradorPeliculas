@@ -11,6 +11,16 @@ function splitIntoBatches(items, batchSize) {
   );
 }
 
+function isDailyQuotaExceeded(status, errorMessage) {
+  return status === 429 &&
+    /(?:quota exceeded|exceeded your current quota|limit exceeded)/i.test(errorMessage) &&
+    /(?:per day|daily)/i.test(errorMessage);
+}
+
+function isRequestTimeout(error) {
+  return error?.name === "AbortError" || error?.name === "TimeoutError";
+}
+
 function createBatchPrompt(reviews) {
   if (!Array.isArray(reviews) || reviews.length === 0) {
     throw new RangeError("reviews must contain at least one item");
@@ -63,4 +73,10 @@ function parseBatchRatings(text, expectedCount) {
   });
 }
 
-module.exports = { createBatchPrompt, parseBatchRatings, splitIntoBatches };
+module.exports = {
+  createBatchPrompt,
+  isDailyQuotaExceeded,
+  isRequestTimeout,
+  parseBatchRatings,
+  splitIntoBatches
+};

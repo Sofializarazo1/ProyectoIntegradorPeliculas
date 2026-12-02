@@ -1,6 +1,12 @@
 const amqp = require("amqplib");
 const { MongoClient, ObjectId } = require("mongodb");
-const { createBatchPrompt, parseBatchRatings, splitIntoBatches } = require("./rating-batch");
+const {
+  createBatchPrompt,
+  isDailyQuotaExceeded,
+  isRequestTimeout,
+  parseBatchRatings,
+  splitIntoBatches
+} = require("./rating-batch");
 
 const mongoUri = process.env.MONGODB_URI;
 const rabbitUri = process.env.RABBITMQ_URI;
@@ -19,7 +25,7 @@ const configuredGeminiInterval = Number.parseInt(process.env.GEMINI_MIN_REQUEST_
 const geminiRequestIntervalMs = Number.isInteger(configuredGeminiInterval) && configuredGeminiInterval > 0
   ? configuredGeminiInterval
   : 12500;
-const timeoutMs = Number(process.env.CLEANING_TIMEOUT_MS || 15000);
+const timeoutMs = Number(process.env.CLEANING_TIMEOUT_MS || 120000);
 const preserveExistingData = process.env.MONGODB_PRESERVE_EXISTING_DATA === "true";
 const apiKey = process.env.LLM_API_KEY || "";
 const model = process.env.LLM_MODEL || "gemini-3.5-flash";
@@ -264,6 +270,9 @@ async function requestLlmWithRetry(url, options) {
     try {
       response = await requestWithTimeout(url, options);
     } catch (error) {
+      if (isRequestTimeout(error)) {
+        throw new Error(`LLM request timed out after ${timeoutMs}ms; retry skipped to avoid duplicate provider requests`);
+      }
       if (attempt === maxRetries) throw error;
       const delay = llmRetryDelay(null, attempt);
       console.warn(`LLM request failed; retry ${attempt + 1}/${maxRetries} in ${delay}ms`);
@@ -276,9 +285,7 @@ async function requestLlmWithRetry(url, options) {
       ? errorPayload.error.message
       : "";
     const retryableStatus = response.status === 429 || response.status >= 500;
-    const dailyQuotaExceeded = response.status === 429 &&
-      /(?:quota exceeded|limit exceeded)/i.test(errorMessage) &&
-      /per day/i.test(errorMessage);
+    const dailyQuotaExceeded = isDailyQuotaExceeded(response.status, errorMessage);
     if (dailyQuotaExceeded || !retryableStatus || attempt === maxRetries) {
       const detail = errorMessage ? `: ${errorMessage}` : "";
       throw new Error(`LLM returned ${response.status}${detail}`);
