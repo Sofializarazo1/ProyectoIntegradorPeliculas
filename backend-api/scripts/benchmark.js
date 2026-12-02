@@ -10,21 +10,22 @@ function percentile(values, percentileValue) {
   return sorted[Math.max(index, 0)];
 }
 
-async function main() {
+async function benchmarkEndpoint(endpoint, validatePayload, label) {
   const timings = [];
   let serverTiming = "";
   for (let index = 0; index < sampleCount; index += 1) {
     const startedAt = performance.now();
-    const response = await fetch(`${baseUrl}/recommendations/${encodeURIComponent(userId)}`);
-    const payload = await response.json();
+    const response = await fetch(endpoint);
+    const payload = await response.json().catch(() => ({}));
     timings.push(performance.now() - startedAt);
     serverTiming = response.headers.get("server-timing") || "";
-    if (!response.ok || !Array.isArray(payload.items)) {
+    if (!response.ok || !validatePayload(payload)) {
       throw new Error(`Gateway returned HTTP ${response.status}: ${JSON.stringify(payload)}`);
     }
   }
   const result = {
-    endpoint: `${baseUrl}/recommendations/${userId}`,
+    endpoint,
+    label,
     samples: sampleCount,
     p50_ms: Number(percentile(timings, 0.5).toFixed(2)),
     p95_ms: Number(percentile(timings, 0.95).toFixed(2)),
@@ -36,6 +37,25 @@ async function main() {
   if (result.max_ms >= 100) {
     throw new Error(`Gateway maximum latency reached ${result.max_ms}ms (target: <100ms)`);
   }
+}
+
+async function main() {
+  const movieResponse = await fetch(`${baseUrl}/movies?limit=1`);
+  const moviePayload = await movieResponse.json().catch(() => ({}));
+  if (!movieResponse.ok || !moviePayload.items?.[0]?._id) {
+    throw new Error(`Could not select a movie for the similar-movies benchmark (HTTP ${movieResponse.status})`);
+  }
+  const movieId = moviePayload.items[0]._id;
+  await benchmarkEndpoint(
+    `${baseUrl}/recommendations/${encodeURIComponent(userId)}`,
+    (payload) => Array.isArray(payload.items),
+    "recommendations"
+  );
+  await benchmarkEndpoint(
+    `${baseUrl}/movies/${encodeURIComponent(movieId)}/similar?limit=8`,
+    (payload) => Array.isArray(payload.items) && payload.items.length <= 8,
+    "similar movies"
+  );
 }
 
 main().catch((error) => {

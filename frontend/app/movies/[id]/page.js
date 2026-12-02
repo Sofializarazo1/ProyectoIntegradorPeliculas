@@ -7,6 +7,9 @@ export default function MovieDetailPage({ params }) {
   const { id } = use(params);
   const [data, setData] = useState(null);
   const [status, setStatus] = useState(null);
+  const [similarMovies, setSimilarMovies] = useState([]);
+  const [similarLoading, setSimilarLoading] = useState(false);
+  const [similarError, setSimilarError] = useState("");
   const [userId, setUserId] = useState("usr_0001");
   const [rating, setRating] = useState(0);
   const [comment, setComment] = useState("");
@@ -38,6 +41,27 @@ export default function MovieDetailPage({ params }) {
     return () => window.clearInterval(poll);
   }, [loadMovie, loadStatus]);
 
+  useEffect(() => {
+    if (!unlocked) {
+      setSimilarMovies([]);
+      setSimilarLoading(false);
+      return;
+    }
+    let active = true;
+    setSimilarLoading(true);
+    setSimilarError("");
+    fetch(`/api/movies/${id}/similar?limit=8`, { cache: "no-store" })
+      .then(async (response) => {
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || "No se pudieron cargar películas similares.");
+        return payload;
+      })
+      .then((payload) => active && setSimilarMovies(payload.items || []))
+      .catch((loadError) => active && setSimilarError(loadError.message))
+      .finally(() => active && setSimilarLoading(false));
+    return () => { active = false; };
+  }, [id, unlocked]);
+
   async function submitInteraction(event) {
     event.preventDefault();
     setError("");
@@ -67,7 +91,10 @@ export default function MovieDetailPage({ params }) {
   return (
     <main className="detail-page content-wrap">
       <a className="back-link" href="/">← Volver al catálogo</a>
-      {!unlocked && <div className="curation-banner compact-banner"><span className="spinner" /><div><strong>{status?.data_cleaned ? "Preparando Recomendaciones" : "Curación de Datos en Proceso"}</strong><p>Podés explorar; las interacciones se habilitarán al finalizar la preparación.</p></div></div>}
+      {status && !unlocked && <div className={`curation-banner compact-banner${status.cleaning_status === "failed" ? " curation-banner--failed" : ""}`} role={status.cleaning_status === "failed" ? "alert" : "status"}>
+        {status.cleaning_status === "failed" ? <span className="curation-failure-icon" aria-hidden="true">!</span> : <span className="spinner" />}
+        <div><strong>{status.cleaning_status === "failed" ? "La preparación de datos se detuvo" : status.data_cleaned ? "Preparando recomendaciones" : "Curación de datos en proceso"}</strong><p>{status.cleaning_status === "failed" ? "Podés explorar el catálogo, pero los votos y las recomendaciones siguen deshabilitados hasta que se recupere el proceso." : "Podés explorar; las interacciones se habilitarán al finalizar la preparación."}</p></div>
+      </div>}
       <section className="detail-hero">
         <MoviePoster src={movie.poster} title={movie.title} className="detail-poster" sizes="(max-width: 768px) 42vw, 260px" priority />
         <div className="detail-copy">
@@ -76,8 +103,25 @@ export default function MovieDetailPage({ params }) {
           <p className="detail-facts">{movie.year || "Año desconocido"}{movie.runtime ? ` · ${movie.runtime} min` : ""}{movie.rated ? ` · ${movie.rated}` : ""}</p>
           {movie.plot && <p className="detail-plot">{movie.plot}</p>}
           {movie.directors?.length > 0 && <p className="detail-director"><span>DIRECCIÓN</span>{movie.directors.join(", ")}</p>}
+          {Array.isArray(movie.cast) && movie.cast.some((name) => typeof name === "string" && name.trim()) && <p className="detail-cast"><span>REPARTO</span>{movie.cast.filter((name) => typeof name === "string" && name.trim()).slice(0, 8).join(", ")}</p>}
           {movie.imdb?.rating && <p className="detail-rating">★ <strong>{movie.imdb.rating}</strong><span>IMDb</span></p>}
         </div>
+      </section>
+      <section className="similar-section" aria-labelledby="similar-heading">
+        <div className="section-heading review-heading">
+          <div><p className="eyebrow">PARA SEGUIR EXPLORANDO</p><h2 id="similar-heading">Películas similares<span className="accent-dot">.</span></h2></div>
+        </div>
+        {!unlocked ? <div className="recommendation-locked"><span className="lock-icon" aria-hidden="true">⌑</span><div><strong>Similitudes en preparación</strong><p>Esta selección estará disponible cuando la curación y el índice estén listos.</p></div></div>
+          : similarLoading ? <div className="loading-panel">Buscando películas similares…</div>
+            : similarError ? <p className="error-message" role="alert">{similarError}</p>
+              : similarMovies.length ? <div className="similar-grid">
+                {similarMovies.map(({ movie: similarMovie, reason }) => <a className="similar-card" href={`/movies/${similarMovie.id}`} key={similarMovie.id}>
+                  <MoviePoster src={similarMovie.poster} title={similarMovie.title} className="similar-card__poster" sizes="(max-width: 768px) 42vw, 180px" />
+                  <span className="similar-card__title">{similarMovie.title}</span>
+                  {similarMovie.year && <span className="similar-card__year">{similarMovie.year}</span>}
+                  <span className="similar-card__reason">{reason}</span>
+                </a>)}
+              </div> : <p className="empty-note">No encontramos coincidencias para esta película.</p>}
       </section>
       <section className="review-layout" aria-label="Reseñas y formulario de valoración">
         <div>

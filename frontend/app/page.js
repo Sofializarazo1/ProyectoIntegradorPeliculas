@@ -204,14 +204,14 @@ export default function HomePage() {
   return (
     <main className="home-page">
       {status && !ready && (
-        <section className="curation-banner" id="system" role="status">
-          <span className="spinner" aria-hidden="true" />
+        <section className={`curation-banner${status.cleaning_status === "failed" ? " curation-banner--failed" : ""}`} id="system" role={status.cleaning_status === "failed" ? "alert" : "status"}>
+          {status.cleaning_status === "failed" ? <span className="curation-failure-icon" aria-hidden="true">!</span> : <span className="spinner" aria-hidden="true" />}
           <div className="curation-banner__copy">
-            <strong>{status.data_cleaned ? "Preparando recomendaciones" : "Curación de datos en proceso"}</strong>
-            <p>El catálogo está disponible. Votos y recomendaciones se habilitarán cuando termine la preparación.</p>
-            <span className="curation-progress"><span /></span>
+            <strong>{status.cleaning_status === "failed" ? "La preparación de datos se detuvo" : status.data_cleaned ? "Preparando recomendaciones" : "Curación de datos en proceso"}</strong>
+            <p>{status.cleaning_status === "failed" ? "El catálogo sigue disponible, pero los votos y las recomendaciones permanecerán deshabilitados hasta que se recupere el proceso." : "El catálogo está disponible. Votos y recomendaciones se habilitarán cuando termine la preparación."}</p>
+            {status.cleaning_status !== "failed" && <span className="curation-progress"><span /></span>}
           </div>
-          <span className="curation-state">{status.data_cleaned ? "INDEXANDO" : (status.cleaning_status || "PENDIENTE")}</span>
+          <span className="curation-state">{status.cleaning_status === "failed" ? "FALLÓ" : status.data_cleaned ? "INDEXANDO" : (status.cleaning_status || "PENDIENTE")}</span>
         </section>
       )}
       {error && <div className="notice-error" role="alert">{error}<button onClick={() => setError("")} aria-label="Cerrar aviso">×</button></div>}

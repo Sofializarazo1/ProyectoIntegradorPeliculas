@@ -132,6 +132,30 @@ app.get("/movies/:id", async (request, response, next) => {
   }
 });
 
+app.get("/movies/:id/similar", async (request, response) => {
+  const movieId = request.params.id;
+  if (!ObjectId.isValid(movieId)) return response.status(400).json({ error: "Invalid movie_id" });
+  const limit = Math.min(positiveInteger(request.query.limit, 8), 20);
+  const startedAt = performance.now();
+  try {
+    const upstream = await fetch(
+      `${recommendationUrl}/similar/${encodeURIComponent(movieId)}?limit=${limit}`,
+      { signal: AbortSignal.timeout(recommendationTimeoutMs) }
+    );
+    const body = await upstream.json().catch(() => ({ error: "Invalid recommendation service response" }));
+    const timings = [
+      upstream.headers.get("server-timing"),
+      `gateway;dur=${Number((performance.now() - startedAt).toFixed(3))}`
+    ].filter(Boolean);
+    response.set("Server-Timing", timings.join(", "));
+    response.status(upstream.status).json(body);
+  } catch (error) {
+    console.error("Similar movies request failed", error.message);
+    response.set("Server-Timing", `gateway;dur=${Number((performance.now() - startedAt).toFixed(3))}`);
+    response.status(502).json({ error: "Recommendation service unavailable" });
+  }
+});
+
 app.get("/users", async (request, response, next) => {
   try {
     const page = positiveInteger(request.query.page, 1);
@@ -149,10 +173,10 @@ app.get("/users", async (request, response, next) => {
 app.post("/interactions", async (request, response, next) => {
   try {
     const state = await db.collection("system_state").findOne({ _id: "system_state" });
-    if (!state || state.data_cleaned !== true) {
+    if (!state || state.data_cleaned !== true || state.recommender_ready !== true) {
       return response.status(423).json({
-        error: "Cold Start in progress",
-        detail: "Interactions are locked until data cleaning is complete"
+        error: "System is not ready",
+        detail: "Interactions are locked until data cleaning and recommendation indexing are complete"
       });
     }
     const { user_id, movie_id, rating, comment } = request.body || {};

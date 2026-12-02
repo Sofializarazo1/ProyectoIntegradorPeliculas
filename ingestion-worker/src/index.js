@@ -56,51 +56,60 @@ function validMessage(message) {
 
 async function processMessage(message) {
   const processed = await db.collection("processed_interactions").findOne({ _id: message.message_id });
-  if (processed) return;
   const movieId = new ObjectId(message.movie_id);
-  const movie = await db.collection("movies").findOne({ _id: movieId });
-  if (!movie) throw new PermanentMessageError("Movie does not exist");
-  const now = new Date();
-  const update = {
-    user_id: message.user_id,
-    movie_id: movieId,
-    date: now
-  };
-  if (message.rating !== undefined) update.rating = message.rating;
-  if (message.comment !== undefined) update.comment = message.comment;
+  if (!processed) {
+    const movie = await db.collection("movies").findOne({ _id: movieId });
+    if (!movie) throw new PermanentMessageError("Movie does not exist");
+    const now = new Date();
+    const update = {
+      user_id: message.user_id,
+      movie_id: movieId,
+      date: now
+    };
+    if (message.rating !== undefined) update.rating = message.rating;
+    if (message.comment !== undefined) update.comment = message.comment;
 
-  await db.collection("reviews").updateOne(
-    { user_id: message.user_id, movie_id: movieId },
-    {
-      $set: update,
-      $setOnInsert: { _id: new ObjectId(), created_at: now }
-    },
-    { upsert: true }
-  );
-
-  await db.collection("processed_interactions").insertOne({
-    _id: message.message_id,
-    user_id: message.user_id,
-    movie_id: movieId,
-    processed_at: now
-  });
-
-  if (message.rating !== undefined) {
-    const aggregate = await db.collection("reviews").aggregate([
-      { $match: { movie_id: movieId, rating: { $gte: 1, $lte: 5 } } },
-      { $group: { _id: "$movie_id", rating_average: { $avg: "$rating" }, interaction_count: { $sum: 1 } } }
-    ]).toNext();
-    await db.collection("movies").updateOne(
-      { _id: movieId },
+    await db.collection("reviews").updateOne(
+      { user_id: message.user_id, movie_id: movieId },
       {
-        $set: {
-          interaction_count: aggregate?.interaction_count || 0,
-          rating_average: aggregate?.rating_average || 0,
-          last_interaction_at: now
-        }
-      }
+        $set: update,
+        $setOnInsert: { _id: new ObjectId(), created_at: now }
+      },
+      { upsert: true }
     );
+
+    await db.collection("processed_interactions").insertOne({
+      _id: message.message_id,
+      user_id: message.user_id,
+      movie_id: movieId,
+      processed_at: now
+    });
+
+    if (message.rating !== undefined) {
+      const aggregate = await db.collection("reviews").aggregate([
+        { $match: { movie_id: movieId, rating: { $gte: 1, $lte: 5 } } },
+        { $group: { _id: "$movie_id", rating_average: { $avg: "$rating" }, interaction_count: { $sum: 1 } } }
+      ]).toNext();
+      await db.collection("movies").updateOne(
+        { _id: movieId },
+        {
+          $set: {
+            interaction_count: aggregate?.interaction_count || 0,
+            rating_average: aggregate?.rating_average || 0,
+            last_interaction_at: now
+          }
+        }
+      );
+    }
   }
+  return {
+    event: "user.interaction.persisted",
+    message_id: message.message_id,
+    user_id: message.user_id,
+    movie_id: message.movie_id,
+    rating: message.rating ?? null,
+    persisted_at: new Date().toISOString()
+  };
 }
 
 class PermanentMessageError extends Error {}
@@ -124,7 +133,13 @@ async function main() {
       const message = JSON.parse(delivery.content.toString("utf8"));
       const validationError = validMessage(message);
       if (validationError) throw new PermanentMessageError(validationError);
-      await processMessage(message);
+      const event = await processMessage(message);
+      rabbitChannel.publish("dcic.events", "user.interaction.persisted", Buffer.from(JSON.stringify(event)), {
+        persistent: true,
+        contentType: "application/json",
+        messageId: message.message_id
+      });
+      await rabbitChannel.waitForConfirms();
       rabbitChannel.ack(delivery);
       console.log(`Processed interaction ${message.message_id}`);
     } catch (error) {

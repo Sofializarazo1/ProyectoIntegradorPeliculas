@@ -1,7 +1,8 @@
 const express = require("express");
 const amqp = require("amqplib");
-const { MongoClient } = require("mongodb");
+const { MongoClient, ObjectId } = require("mongodb");
 const { performance } = require("node:perf_hooks");
+const { getSimilarMovies } = require("./similarity");
 
 const app = express();
 const mongoUri = process.env.MONGODB_URI;
@@ -11,6 +12,7 @@ const defaultLimit = Number.parseInt(process.env.RECOMMENDATION_LIMIT || "10", 1
 const neighborLimit = Number.parseInt(process.env.RECOMMENDATION_NEIGHBORS || "60", 10);
 const mongoMaxPoolSize = Number.parseInt(process.env.MONGODB_MAX_POOL_SIZE || "20", 10);
 const cleanedEventQueue = "recommendation-service.data-cleaned";
+const indexRefreshDebounceMs = 1000;
 
 let mongoClient;
 let db;
@@ -20,7 +22,12 @@ let ready = false;
 let indexPromise = null;
 let indexData = null;
 let recommendationsByUser = new Map();
+let similarMoviesById = new Map();
 let popularFallback = [];
+let indexRefreshTimer = null;
+let indexRefreshRequested = false;
+let indexRefreshRunning = false;
+let indexBuildWaiter = false;
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -49,6 +56,7 @@ async function connectRabbit(attempt = 1) {
     await rabbitChannel.assertExchange("dcic.events", "topic", { durable: true });
     await rabbitChannel.assertQueue(cleanedEventQueue, { durable: true });
     await rabbitChannel.bindQueue(cleanedEventQueue, "dcic.events", "data.cleaned");
+    await rabbitChannel.bindQueue(cleanedEventQueue, "dcic.events", "user.interaction.persisted");
   } catch (error) {
     const delay = Math.min(1000 * 2 ** (attempt - 1), 30000);
     console.error(`RabbitMQ connection failed; retrying in ${delay}ms`, error.message);
@@ -112,6 +120,7 @@ async function createIndex() {
   }
 
   const pairScores = new Map();
+  let processedHistories = 0;
   for (const history of histories.values()) {
     const entries = [...history.entries()].slice(0, 100);
     for (let sourceIndex = 0; sourceIndex < entries.length; sourceIndex += 1) {
@@ -129,6 +138,10 @@ async function createIndex() {
         current.support += 1;
         candidates.set(targetId, current);
       }
+    }
+    processedHistories += 1;
+    if (processedHistories % 10 === 0) {
+      await new Promise((resolve) => setImmediate(resolve));
     }
   }
 
@@ -168,6 +181,16 @@ async function createIndex() {
     list.length = Math.min(list.length, 120);
   }
 
+  similarMoviesById = new Map();
+  let processedMovies = 0;
+  for (const movieId of movieById.keys()) {
+    similarMoviesById.set(movieId, getSimilarMovies(movieId, movieById, genreMovies, popularMovies));
+    processedMovies += 1;
+    if (processedMovies % 100 === 0) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+
   indexData = {
     movieById,
     histories,
@@ -175,10 +198,12 @@ async function createIndex() {
     popularityScore,
     popularMovies,
     genreMovies,
+    similarMoviesById,
     benchmarkUsers: {
       personalized: histories.keys().next().value || null,
       coldStart: coldStartUser
     },
+    benchmarkMovieId: movieById.keys().next().value || null,
     movieCount: movieById.size,
     reviewCount: reviews.length,
     userCount: histories.size,
@@ -278,6 +303,43 @@ function recommend(userId, limit) {
     }));
 }
 
+function scheduleIndexRefresh() {
+  indexRefreshRequested = true;
+  if (indexRefreshTimer) clearTimeout(indexRefreshTimer);
+  indexRefreshTimer = setTimeout(async () => {
+    indexRefreshTimer = null;
+    if (indexRefreshRunning) return;
+    if (indexPromise) {
+      indexRefreshRequested = true;
+      if (!indexBuildWaiter) {
+        indexBuildWaiter = true;
+        const activeBuild = indexPromise;
+        activeBuild.then(
+          () => {
+            indexBuildWaiter = false;
+            if (indexRefreshRequested) scheduleIndexRefresh();
+          },
+          () => {
+            indexBuildWaiter = false;
+            if (indexRefreshRequested) scheduleIndexRefresh();
+          }
+        );
+      }
+      return;
+    }
+    indexRefreshRunning = true;
+    indexRefreshRequested = false;
+    try {
+      await buildAndPublishReadiness();
+    } catch (error) {
+      console.error("Recommendation index refresh failed", error.message);
+    } finally {
+      indexRefreshRunning = false;
+      if (indexRefreshRequested) scheduleIndexRefresh();
+    }
+  }, indexRefreshDebounceMs);
+}
+
 app.get("/health", (_request, response) => {
   response.status(ready ? 200 : 503).json({
     status: ready ? "ready" : "indexing",
@@ -286,10 +348,15 @@ app.get("/health", (_request, response) => {
       reviews: indexData.reviewCount,
       users: indexData.userCount,
       benchmark_users: indexData.benchmarkUsers,
+      benchmark_movie_id: indexData.benchmarkMovieId,
       built_at: indexData.builtAt,
       build_ms: indexData.buildMs
     } : null
   });
+});
+
+app.get("/health/live", (_request, response) => {
+  response.status(200).json({ status: "alive" });
 });
 
 app.get("/recommendations/:user_id", (request, response) => {
@@ -318,6 +385,21 @@ app.get("/recommendations/:user_id", (request, response) => {
   });
 });
 
+app.get("/similar/:movie_id", (request, response) => {
+  const movieId = request.params.movie_id;
+  if (!ObjectId.isValid(movieId)) return response.status(400).json({ error: "Invalid movie_id" });
+  if (!ready || !indexData) return response.status(503).json({ status: "indexing" });
+  if (!indexData.movieById.has(movieId)) return response.status(404).json({ error: "Movie not found" });
+
+  const requestedLimit = Number.parseInt(request.query.limit, 10);
+  const limit = Number.isInteger(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 20) : 8;
+  const startedAt = performance.now();
+  const items = indexData.similarMoviesById.get(movieId) || [];
+  const tookMs = Number((performance.now() - startedAt).toFixed(3));
+  response.set("Server-Timing", `similar;dur=${tookMs}`);
+  response.json({ movie_id: movieId, items: items.slice(0, limit), took_ms: tookMs });
+});
+
 app.use((error, _request, response, _next) => {
   console.error("Recommendation request failed", error);
   response.status(500).json({ error: "Internal server error" });
@@ -331,15 +413,22 @@ async function start() {
     if (!message) return;
     try {
       const event = JSON.parse(message.content.toString("utf8"));
-      if (event.event !== "data.cleaned") throw new Error("Unexpected data.cleaned event payload");
-      const state = await db.collection("system_state").findOne({ _id: "system_state" });
-      if (state?.data_cleaned !== true) throw new Error("Received data.cleaned before Mongo state was committed");
-      await buildAndPublishReadiness();
+      if (event.event === "data.cleaned") {
+        const state = await db.collection("system_state").findOne({ _id: "system_state" });
+        if (state?.data_cleaned !== true) throw new Error("Received data.cleaned before Mongo state was committed");
+        await buildAndPublishReadiness();
+        console.log("Processed data.cleaned; recommender is ready");
+      } else if (event.event === "user.interaction.persisted") {
+        const state = await db.collection("system_state").findOne({ _id: "system_state" });
+        if (state?.data_cleaned === true) scheduleIndexRefresh();
+        else console.log("Skipped recommendation refresh before data.cleaned");
+      } else {
+        throw new Error("Unexpected recommendation event payload");
+      }
       rabbitChannel.ack(message);
-      console.log("Processed data.cleaned; recommender is ready");
     } catch (error) {
       rabbitChannel.nack(message, false, false);
-      console.error("Could not process data.cleaned event", error.message);
+      console.error("Could not process recommendation event", error.message);
     }
   }, { noAck: false });
 

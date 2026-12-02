@@ -13,7 +13,7 @@ services:
     networks:
       - backend-net
     healthcheck:
-      test: ["CMD-SHELL", "if [ -n \"$$MONGO_INITDB_ROOT_USERNAME\" ]; then mongosh --quiet --username \"$$MONGO_INITDB_ROOT_USERNAME\" --password \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval 'db.adminCommand({ ping: 1 }).ok' >/dev/null; else mongosh --quiet --eval 'db.adminCommand({ ping: 1 }).ok' >/dev/null; fi"]
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand({ ping: 1 }).ok' >/dev/null"]
       interval: 10s
       timeout: 5s
       retries: 30
@@ -79,12 +79,13 @@ services:
       LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_API_URL: ${LLM_API_URL:-}
-      LLM_MODEL: ${LLM_MODEL:-gemini-2.5-flash}
+      LLM_MODEL: ${LLM_MODEL:-gemini-3.5-flash}
+      LLM_BATCH_SIZE: ${LLM_BATCH_SIZE:-150}
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434/api/generate}
       DATASET_MIN_MOVIES: ${DATASET_MIN_MOVIES:-19800}
       DATASET_MIN_REVIEWS: ${DATASET_MIN_REVIEWS:-61400}
-      CLEANING_BATCH_SIZE: ${CLEANING_BATCH_SIZE:-50}
-      CLEANING_CONCURRENT: ${CLEANING_CONCURRENT:-5}
+      CLEANING_CONCURRENT: ${CLEANING_CONCURRENT:-2}
+      GEMINI_MIN_REQUEST_INTERVAL_MS: ${GEMINI_MIN_REQUEST_INTERVAL_MS:-12500}
       CLEANING_TIMEOUT_MS: ${CLEANING_TIMEOUT_MS:-15000}
     networks:
       - backend-net
@@ -93,7 +94,7 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-    restart: unless-stopped
+    restart: "no"
 
   ingestion-worker:
     build:
@@ -133,7 +134,7 @@ services:
       rabbitmq:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:' + (process.env.PORT || 3100) + '/health').then(r=>r.ok?process.exit(0):process.exit(1)).catch(()=>process.exit(1))\""]
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:' + (process.env.PORT || 3100) + '/health/live').then(r=>r.ok?process.exit(0):process.exit(1)).catch(()=>process.exit(1))\""]
       interval: 10s
       timeout: 5s
       retries: 30
