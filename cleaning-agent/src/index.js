@@ -3,6 +3,7 @@ const { MongoClient, ObjectId } = require("mongodb");
 const { splitIntoBatches } = require("./rating-batch");
 const { buildProviderConfigs, createBatchInference } = require("./llm-client");
 const { buildRatingStatistics, imputeStatistically } = require("./rating-statistics");
+const { runAgenticImputation } = require("./rating-agent");
 
 const mongoUri = process.env.MONGODB_URI;
 const rabbitUri = process.env.RABBITMQ_URI;
@@ -221,9 +222,11 @@ async function ensureRatingImputationAudit(review, imputation) {
     : (review.rating === undefined ? null : review.rating);
   const rule = imputation.method === "llm"
     ? "llm_sentiment_imputation"
-    : imputation.method === "statistical"
-      ? "historical_statistical_imputation"
-      : "explicit_local_lexicon";
+    : imputation.method === "agentic_llm"
+      ? "agentic_llm_sentiment_imputation"
+      : imputation.method === "statistical"
+        ? "historical_statistical_imputation"
+        : "explicit_local_lexicon";
   await db.collection("audit_logs").updateOne(
     { category: "rating_imputation", document_id: documentId, method: imputation.method },
     {
@@ -242,7 +245,9 @@ async function ensureRatingImputationAudit(review, imputation) {
         provider: imputation.provider,
         method: imputation.method,
         model: imputation.model,
-        fallback_reason: imputation.fallback_reason
+        fallback_reason: imputation.fallback_reason,
+        verification: imputation.verification || null,
+        attempts: imputation.attempts || null
       },
       $setOnInsert: { _id: new ObjectId() }
     },
@@ -259,7 +264,9 @@ async function saveRatingImputation(review, result) {
     provider: result.provider,
     method: result.method,
     model: result.model || null,
-    fallback_reason: result.fallback_reason || null
+    fallback_reason: result.fallback_reason || null,
+    verification: result.verification || null,
+    attempts: result.attempts || null
   };
   const update = await db.collection("reviews").updateOne(
     { _id: review._id, ...ratingNeedsImputationFilter },
@@ -450,20 +457,29 @@ async function cleanReviews(executionDate) {
           review: review.comment || ""
         };
       });
-      console.log(`Inferring ratings with LLM batch ${batchIndex + 1}/${batches.length} (${batch.length} reviews)`);
-      const { provider: activeProvider, model, ratings } = await inferBatchForRun(records);
-      console.log(`Batch ${batchIndex + 1} completed with provider ${activeProvider.name}`);
-      for (const result of ratings) {
+      console.log(`Agentic imputation batch ${batchIndex + 1}/${batches.length} (${batch.length} reviews)`);
+      const results = await runAgenticImputation(records, inferBatchForRun, { maxAttempts: 3 });
+      for (const result of results) {
         const review = reviewById.get(result.id);
-        if (!review) throw new Error(`LLM returned an unknown review id ${result.id}`);
-        await saveRatingImputation(review, {
-          rating: result.imputed_rating,
-          confidence: result.confidence,
-          justification: result.reason,
-          provider: activeProvider.name,
-          method: "llm",
-          model
-        });
+        if (!review) continue;
+        if (result.accepted) {
+          await saveRatingImputation(review, {
+            rating: result.imputed_rating,
+            confidence: result.confidence,
+            justification: result.reason,
+            provider: "agentic",
+            method: "agentic_llm",
+            model: "generator+verifier",
+            verification: result.verification,
+            attempts: result.attempts
+          });
+        } else {
+          await addAudit("rating_human_review", "reviews", review._id.toHexString(), "rating", review.rating, null, "agentic_rejected", {
+            justification: result.reason,
+            verification: result.verification,
+            attempts: result.attempts
+          });
+        }
       }
     }
   }
@@ -475,7 +491,7 @@ async function cleanReviews(executionDate) {
 
 async function main() {
   if (!mongoUri || !rabbitUri) throw new Error("MONGODB_URI and RABBITMQ_URI are required");
-  console.log(`Rating inference configured: strategy=${provider === "none" ? "explicit local lexicon" : "provider fallback"}, providers=${providers.map((item) => item.name).join(",") || "none"}, batch_size=${llmBatchSize}, timeout_ms=${timeoutMs}`);
+  console.log(`Rating inference configured: strategy=${provider === "none" ? "explicit local lexicon" : "agentic LLM (generator+verifier)"}, providers=${providers.map((item) => item.name).join(",") || "none"}, batch_size=${llmBatchSize}, timeout_ms=${timeoutMs}`);
   await connectMongo();
   await connectRabbit();
   const stateCollection = db.collection("system_state");

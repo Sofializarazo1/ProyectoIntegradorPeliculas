@@ -93,6 +93,7 @@ export default function HomePage() {
   const [recommendations, setRecommendations] = useState([]);
   const [featuredDetail, setFeaturedDetail] = useState(null);
   const [userId, setUserId] = useState("usr_0001");
+  const [inputValue, setInputValue] = useState("0001");
   const [search, setSearch] = useState("");
   const [genre, setGenre] = useState("");
   const [year, setYear] = useState("");
@@ -265,7 +266,60 @@ export default function HomePage() {
       <section className="recommendation-section section-shell" id="recommendations">
         <div className="section-heading">
           <div><p className="eyebrow">SELECCIÓN PERSONAL</p><h2>Hechas para <span className="accent-text">ti.</span></h2></div>
-          <label className="user-picker" id="profile"><span>PERFIL</span><span className="user-picker__input"><span>usr_</span><input aria-label="Número de usuario" value={userId.slice(4)} onChange={(event) => selectUser(event.target.value)} inputMode="numeric" maxLength={4} /></span></label>
+          <label className="user-picker" id="profile">
+            <span>PERFIL</span>
+            <div className="user-picker__input" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+              <span>usr_</span>
+              <input
+                aria-label="Número de usuario"
+                value={inputValue}
+                onChange={(event) => {
+                  const raw = event.target.value.replace(/\D/g, "").slice(0, 4);
+                  setInputValue(raw);
+                }}
+                onBlur={(event) => {
+                  let raw = event.target.value.replace(/\D/g, "");
+                  if (raw === "") raw = "1";
+                  const number = Math.min(Math.max(Number(raw), 1), 2000);
+                  selectUser(String(number));
+                  setInputValue(String(number).padStart(4, "0"));
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.target.blur();
+                  }
+                }}
+                inputMode="numeric"
+                maxLength={4}
+                style={{ width: "60px", textAlign: "center" }}
+              />
+
+              <button
+                type="button"
+                onClick={() => {
+                  const current = Number(inputValue) || 1;
+                  const prev = Math.max(current - 1, 1);
+                  selectUser(String(prev));
+                  setInputValue(String(prev).padStart(4, "0"));
+                }}
+                style={{ cursor: "pointer", padding: "0 6px", border: "1px solid #ccc", borderRadius: "4px", background: "#fff" }}
+              >
+                ◀
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const current = Number(inputValue) || 1;
+                  const next = Math.min(current + 1, 2000);
+                  selectUser(String(next));
+                  setInputValue(String(next).padStart(4, "0"));
+                }}
+                style={{ cursor: "pointer", padding: "0 6px", border: "1px solid #ccc", borderRadius: "4px", background: "#fff" }}
+              >
+                ▶
+              </button>
+            </div>
+          </label>
         </div>
         {!ready ? (
           <div className="recommendation-locked"><span className="lock-icon" aria-hidden="true">⌑</span><div><strong>Tu selección se está preparando</strong><p>Las recomendaciones aparecen cuando la curación y el índice estén listos.</p></div></div>

@@ -4,7 +4,14 @@ const { MongoClient, ObjectId } = require("mongodb");
 const { performance } = require("node:perf_hooks");
 const { getSimilarMovies } = require("./similarity");
 
+const { buildProviderConfigs, createBatchInference } = require("./llm-client");
+const { createBatchPrompt } = require("./rating-batch");
+
+
 const app = express();
+app.use(express.json({ limit: "32kb" }));  
+
+
 const mongoUri = process.env.MONGODB_URI;
 const rabbitUri = process.env.RABBITMQ_URI;
 const port = Number.parseInt(process.env.PORT || "3100", 10);
@@ -13,6 +20,9 @@ const neighborLimit = Number.parseInt(process.env.RECOMMENDATION_NEIGHBORS || "6
 const mongoMaxPoolSize = Number.parseInt(process.env.MONGODB_MAX_POOL_SIZE || "20", 10);
 const cleanedEventQueue = "recommendation-service.data-cleaned";
 const indexRefreshDebounceMs = 1000;
+
+const providers = buildProviderConfigs(process.env);
+const inferBatchForRun = createBatchInference(providers, { timeoutMs: 30000 });
 
 let mongoClient;
 let db;
@@ -98,10 +108,10 @@ async function createIndex() {
   for (const review of reviews) {
     const movieId = review.movie_id?.toString();
     if (!movieId || !movieById.has(movieId) ||
-        typeof review.rating !== "number" ||
-        !Number.isFinite(review.rating) ||
-        review.rating < 1 ||
-        review.rating > 5) continue;
+      typeof review.rating !== "number" ||
+      !Number.isFinite(review.rating) ||
+      review.rating < 1 ||
+      review.rating > 5) continue;
     const userHistory = histories.get(review.user_id) || new Map();
     userHistory.set(movieId, review.rating);
     histories.set(review.user_id, userHistory);
@@ -194,6 +204,20 @@ async function createIndex() {
       await new Promise((resolve) => setImmediate(resolve));
     }
   }
+
+
+  // Crear índice de texto para búsqueda por descripción
+  try {
+    await db.collection("movies").createIndex(
+      { title: "text", plot: "text", fullplot: "text", cast: "text", directors: "text" },
+      { name: "movie_text_search", default_language: "english" }
+    );
+    console.log("Text index for /identify created or already exists");
+  } catch (e) {
+    console.log("Text index already exists or could not be created:", e.message);
+  }
+
+
 
   indexData = {
     movieById,
@@ -404,6 +428,130 @@ app.get("/similar/:movie_id", (request, response) => {
   response.json({ movie_id: movieId, items: items.slice(0, limit), took_ms: tookMs });
 });
 
+
+// ── FEATURE: Identificar película por descripción ──
+app.post("/identify", async (request, response) => {
+  if (!ready || !indexData) return response.status(503).json({ status: "indexing" });
+  const description = String(request.body?.description || "").trim();
+  if (description.length < 10) {
+    return response.status(400).json({ error: "La descripción debe tener al menos 10 caracteres" });
+  }
+  if (description.length > 2000) {
+    return response.status(400).json({ error: "La descripción es demasiado larga" });
+  }
+  const startedAt = performance.now();
+  const candidates = await db.collection("movies").find(
+    { $text: { $search: description } },
+    { projection: { score: { $meta: "textScore" }, title: 1, year: 1, genres: 1, poster: 1, plot: 1, fullplot: 1, "imdb.rating": 1 } }
+  ).sort({ score: { $meta: "textScore" } }).limit(5).toArray();
+  const tookMs = Number((performance.now() - startedAt).toFixed(3));
+  response.set("Server-Timing", `identify;dur=${tookMs}`);
+  response.json({
+    strategy: "mongo-text-search",
+    candidates: candidates.map((movie) => ({
+      movie: normalizeMovie(movie),
+      score: movie.score,
+      reason: "Coincidencia por texto en sinopsis"
+    })),
+    took_ms: tookMs
+  });
+});
+
+
+// ── FEATURE: Sandbox para probar el LLM en vivo ──
+app.post("/sandbox/impute", async (request, response) => {
+  if (!ready || !indexData) return response.status(503).json({ status: "indexing" });
+  const review = String(request.body?.review || "").trim();
+  if (review.length < 10) {
+    return response.status(400).json({ error: "La reseña debe tener al menos 10 caracteres" });
+  }
+  if (review.length > 2000) {
+    return response.status(400).json({ error: "La reseña es demasiado larga" });
+  }
+  const startedAt = performance.now();
+  try {
+    // Usamos el mismo inferBatchForRun que el agente de limpieza
+    const fakeRecord = {
+      id: "sandbox",
+      user_id: "usr_0001",
+      item_id: "",
+      item_title: "",
+      categories: [],
+      review
+    };
+    const result = await inferBatchForRun([fakeRecord]);
+    const rating = result.ratings?.[0] || {};
+    const tookMs = Number((performance.now() - startedAt).toFixed(3));
+    response.set("Server-Timing", `sandbox;dur=${tookMs}`);
+    response.json({
+      input: review,
+      proposed_rating: rating.imputed_rating,
+      confidence: rating.confidence,
+      reason: rating.reason,
+      took_ms: tookMs
+    });
+  } catch (error) {
+    console.error("Sandbox impute failed", error.message);
+    response.status(502).json({ error: "LLM unavailable", detail: error.message });
+  }
+});
+
+
+// ── FEATURE: Traducción multilingüe ──
+app.post("/translate", async (request, response) => {
+  const text = String(request.body?.text || "").trim();
+  const targetLanguage = String(request.body?.target_language || "español").trim();
+  
+  if (text.length < 2) {
+    return response.status(400).json({ error: "El texto es demasiado corto" });
+  }
+  if (text.length > 5000) {
+    return response.status(400).json({ error: "El texto es demasiado largo (máx. 5000 caracteres)" });
+  }
+
+  try {
+    // Buscamos la configuración del proveedor de Gemini directamente
+    const provider = providers.find(p => p.name === "gemini");
+    if (!provider) throw new Error("Gemini provider not configured");
+
+    const prompt = `Translate the following text to ${targetLanguage}. Only return the translated text, no explanations, no quotes.\n\n${text}`;
+    
+    const body = {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.1 }
+    };
+
+    // Llamada HTTP directa a Google (sin la armadura de las reseñas)
+    const upstream = await fetch(provider.endpoint, {
+      method: "POST",
+      headers: { 
+        "Content-Type": "application/json",
+        "x-goog-api-key": provider.apiKey 
+      },
+      body: JSON.stringify(body)
+    });
+
+    if (!upstream.ok) {
+      throw new Error(`Gemini returned HTTP ${upstream.status}`);
+    }
+
+    const data = await upstream.json();
+    const translatedText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+
+    response.json({
+      original: text,
+      translated: translatedText ? translatedText.trim() : text,
+      target_language: targetLanguage
+    });
+  } catch (error) {
+    console.error("Translation failed", error.message);
+    response.status(502).json({ error: "Translation service unavailable", details: error.message });
+  }
+});
+
+
+
+
 app.use((error, _request, response, _next) => {
   console.error("Recommendation request failed", error);
   response.status(500).json({ error: "Internal server error" });
@@ -412,6 +560,19 @@ app.use((error, _request, response, _next) => {
 async function start() {
   if (!mongoUri || !rabbitUri) throw new Error("MONGODB_URI and RABBITMQ_URI are required");
   await connectMongo();
+
+  // Asegurar que el índice de texto exista (por si el agente ya limpió)
+  try {
+    await db.collection("movies").createIndex(
+      { title: "text", plot: "text", fullplot: "text", cast: "text", directors: "text" },
+      { name: "movie_text_search", default_language: "english" }
+    );
+    console.log("Text index for /identify ensured");
+  } catch (e) {
+    console.log("Text index already exists or could not be created:", e.message);
+  }
+
+
   await connectRabbit();
   await rabbitChannel.consume(cleanedEventQueue, async (message) => {
     if (!message) return;
@@ -458,9 +619,9 @@ async function start() {
       { $set: { recommender_ready: false } }
     ).catch((error) => console.error("Could not clear readiness", error.message));
     server.close();
-    if (rabbitChannel) await rabbitChannel.close().catch(() => {});
-    if (rabbitConnection) await rabbitConnection.close().catch(() => {});
-    if (mongoClient) await mongoClient.close().catch(() => {});
+    if (rabbitChannel) await rabbitChannel.close().catch(() => { });
+    if (rabbitConnection) await rabbitConnection.close().catch(() => { });
+    if (mongoClient) await mongoClient.close().catch(() => { });
     process.exit(0);
   });
 }

@@ -226,6 +226,24 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   margin: 0 auto;
   padding: 104px 0 138px;
 }
+
+
+.translate-btn {
+  background: transparent;
+  border: 1px solid #555;
+  color: #ccc;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: pointer;
+  margin-top: 8px;
+  transition: all 0.2s;
+}
+
+.translate-btn:hover {
+  background: #333;
+  color: #fff;
+}
 .hero__copy { max-width: 780px; }
 .hero__eyebrow { display: flex; align-items: center; gap: 12px; margin: 0 0 64px; color: var(--muted); font-size: 11px; letter-spacing: .14em; }
 .hero__eyebrow-line { width: 42px; height: 1px; background: var(--glow); }

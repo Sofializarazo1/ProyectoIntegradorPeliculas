@@ -277,6 +277,140 @@ app.get("/recommendations/:user_id", async (request, response) => {
   }
 });
 
+
+// ── FEATURE: Identificar película por descripción ──
+app.post("/identify", async (request, response) => {
+  const startedAt = performance.now();
+  try {
+    const upstream = await fetch(`${recommendationUrl}/identify`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(request.body),
+      signal: AbortSignal.timeout(3000)
+    });
+    const body = await upstream.json().catch(() => ({ error: "Invalid response" }));
+    response.set("Server-Timing", `gateway;dur=${Number((performance.now() - startedAt).toFixed(3))}`);
+    response.status(upstream.status).json(body);
+  } catch (error) {
+    console.error("Identify request failed", error.message);
+    response.status(502).json({ error: "Recommendation service unavailable" });
+  }
+});
+
+
+// ── FEATURE: Sandbox para probar el LLM en vivo (proxy) ──
+app.post("/sandbox/impute", async (request, response) => {
+  const startedAt = performance.now();
+  try {
+    const upstream = await fetch(`${recommendationUrl}/sandbox/impute`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(request.body),
+      signal: AbortSignal.timeout(15000) // 15s para permitir LLM lento
+    });
+    const body = await upstream.json().catch(() => ({ error: "Invalid response" }));
+    response.set("Server-Timing", `gateway;dur=${Number((performance.now() - startedAt).toFixed(3))}`);
+    response.status(upstream.status).json(body);
+  } catch (error) {
+    console.error("Sandbox proxy failed", error.message);
+    response.status(502).json({ error: "Recommendation service unavailable" });
+  }
+});
+
+// ── FEATURE: Traducción multilingüe (proxy) ──
+app.post("/translate", async (request, response) => {
+  try {
+    const upstream = await fetch(`${recommendationUrl}/translate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(request.body),
+      signal: AbortSignal.timeout(15000) // 15 segundos
+    });
+    const body = await upstream.json().catch(() => ({ error: "Invalid response" }));
+    response.status(upstream.status).json(body);
+  } catch (error) {
+    console.error("Translate proxy failed", error.message);
+    response.status(502).json({ error: "Recommendation service unavailable" });
+  }
+});
+
+
+
+// ── FEATURE: Sugerencias de películas faltantes ──
+app.post("/suggestions", async (request, response, next) => {
+  try {
+    const { user_id, title, year, comment } = request.body || {};
+    // Validar user_id
+    if (typeof user_id !== "string" || !/^usr_(\d{4})$/.test(user_id)) {
+      return response.status(400).json({ error: "Invalid user_id" });
+    }
+    const userNumber = Number.parseInt(user_id.slice(4), 10);
+    if (userNumber < 1 || userNumber > 2000) {
+      return response.status(400).json({ error: "Invalid user_id" });
+    }
+    // Validar título
+    if (typeof title !== "string" || title.trim().length < 2 || title.length > 200) {
+      return response.status(400).json({ error: "El título debe tener entre 2 y 200 caracteres" });
+    }
+    // Validar año (opcional)
+    if (year !== undefined && (!Number.isInteger(year) || year < 1900 || year > 2026)) {
+      return response.status(400).json({ error: "El año debe estar entre 1900 y 2026" });
+    }
+    // Validar comentario (opcional)
+    const cleanComment = sanitizeComment(comment) || "";
+    if (comment !== undefined && (typeof comment !== "string" || cleanComment.length > 1000)) {
+      return response.status(400).json({ error: "Comentario inválido o demasiado largo" });
+    }
+    if (!rabbitChannel) return response.status(503).json({ error: "Message broker unavailable" });
+    // Publicar a RabbitMQ
+    const suggestionId = new ObjectId().toHexString();
+    const message = {
+      schema_version: "1.0",
+      suggestion_id: suggestionId,
+      user_id,
+      title: title.trim(),
+      year: year || null,
+      comment: cleanComment,
+      received_at: new Date().toISOString()
+    };
+    await rabbitChannel.assertQueue("movie_suggestions", { durable: true });
+    await rabbitChannel.sendToQueue("movie_suggestions", Buffer.from(JSON.stringify(message)), {
+      persistent: true,
+      contentType: "application/json",
+      messageId: suggestionId
+    });
+    response.status(202).json({ accepted: true, suggestion_id: suggestionId });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/suggestions/:id", async (request, response, next) => {
+  try {
+    const suggestion = await db.collection("movie_suggestions").findOne({ _id: request.params.id });
+    if (!suggestion) return response.status(404).json({ error: "Suggestion not found" });
+    response.json(suggestion);
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/suggestions", async (request, response, next) => {
+  try {
+    const page = positiveInteger(request.query.page, 1);
+    const limit = Math.min(positiveInteger(request.query.limit, 50), 200);
+    const filter = request.query.status ? { status: String(request.query.status) } : {};
+    const [items, total] = await Promise.all([
+      db.collection("movie_suggestions").find(filter).sort({ created_at: -1 }).skip((page - 1) * limit).limit(limit).toArray(),
+      db.collection("movie_suggestions").countDocuments(filter)
+    ]);
+    response.json({ page, limit, total, items });
+  } catch (error) {
+    next(error);
+  }
+});
+
+
 app.use((error, _request, response, _next) => {
   console.error(error);
   response.status(500).json({ error: "Internal server error" });

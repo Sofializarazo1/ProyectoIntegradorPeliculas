@@ -22,6 +22,10 @@ export default function MovieDetailPage({ params }) {
   const [similarLoading, setSimilarLoading] = useState(false);
   const [similarError, setSimilarError] = useState("");
   const [userId, setUserId] = useState("usr_0001");
+
+  const [translatedReviews, setTranslatedReviews] = useState({});
+  const [translatingReviews, setTranslatingReviews] = useState({});
+
   const [rating, setRating] = useState(0);
   const [comment, setComment] = useState("");
   const [message, setMessage] = useState("");
@@ -97,6 +101,33 @@ export default function MovieDetailPage({ params }) {
     }
   }
 
+  async function handleTranslateReview(reviewId, originalText) {
+    // Si ya está traducida, volvemos al original
+    if (translatedReviews[reviewId]) {
+      setTranslatedReviews(prev => ({ ...prev, [reviewId]: null }));
+      return;
+    }
+
+    setTranslatingReviews(prev => ({ ...prev, [reviewId]: true }));
+
+    try {
+      const response = await fetch("/api/translate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: originalText, target_language: "español" })
+      });
+      const payload = await response.json();
+
+      if (!response.ok) throw new Error(payload.error || "Error al traducir");
+
+      setTranslatedReviews(prev => ({ ...prev, [reviewId]: payload.translated }));
+    } catch (error) {
+      alert("No se pudo traducir: " + error.message);
+    } finally {
+      setTranslatingReviews(prev => ({ ...prev, [reviewId]: false }));
+    }
+  }
+
   if (!data) return <main className="detail-page content-wrap"><p className="eyebrow"><a href="/">← VOLVER AL CATÁLOGO</a></p>{error ? <div className="empty-catalog">{error}</div> : <div className="loading-panel">Cargando película…</div>}</main>;
   const { movie, reviews } = data;
   return (
@@ -138,7 +169,33 @@ export default function MovieDetailPage({ params }) {
         <div>
           <div className="section-heading review-heading"><div><p className="eyebrow">LO QUE DICE LA GENTE</p><h2>Reseñas<span className="accent-dot">.</span></h2></div><span className="review-count">{reviews?.length || 0} recientes</span></div>
           <div className="review-list">
-            {reviews?.length ? reviews.map((review) => <article className="review-card" key={review._id}><div className="review-card-top"><strong>{review.user_name || review.user_id || "Espectador"}</strong><span>{formatReviewRating(review.rating)}</span></div><p>{review.comment || "Dejó una puntuación sin comentario."}</p><time>{review.date ? new Date(review.date).toLocaleDateString("es-AR") : ""}</time></article>) : <div className="empty-note">Todavía no hay reseñas para esta película.</div>}
+            {reviews?.length ? reviews.map((review) => {
+              const isTranslated = !!translatedReviews[review._id];
+              const currentText = isTranslated ? translatedReviews[review._id] : review.comment;
+
+              return (
+                <article className="review-card" key={review._id}>
+                  <div className="review-card-top">
+                    <strong>{review.user_name || review.user_id || "Espectador"}</strong>
+                    <span>{formatReviewRating(review.rating)}</span>
+                  </div>
+                  <p>{currentText || "Dejó una puntuación sin comentario."}</p>
+
+                  {review.comment && (
+                    <button
+                      type="button"
+                      onClick={() => handleTranslateReview(review._id, review.comment)}
+                      disabled={translatingReviews[review._id]}
+                      className="translate-btn"
+                    >
+                      {translatingReviews[review._id] ? "Traduciendo..." : isTranslated ? "Ver original en inglés" : "🌐 Traducir al español"}
+                    </button>
+                  )}
+
+                  <time>{review.date ? new Date(review.date).toLocaleDateString("es-AR") : ""}</time>
+                </article>
+              );
+            }) : <div className="empty-note">Todavía no hay reseñas para esta película.</div>}
           </div>
         </div>
         <aside className="review-form-wrap">

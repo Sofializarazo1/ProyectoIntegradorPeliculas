@@ -112,7 +112,7 @@ async function processMessage(message) {
   };
 }
 
-class PermanentMessageError extends Error {}
+class PermanentMessageError extends Error { }
 
 async function main() {
   if (!mongoUri || !rabbitUri) throw new Error("MONGODB_URI and RABBITMQ_URI are required");
@@ -152,13 +152,55 @@ async function main() {
       }
     }
   }, { noAck: false });
+
+  // ── FEATURE: Consumer de sugerencias de películas ──
+  const suggestionsQueue = "movie_suggestions";
+  await rabbitChannel.assertQueue(suggestionsQueue, { durable: true });
+  await rabbitChannel.consume(suggestionsQueue, async (delivery) => {
+    if (!delivery) return;
+    try {
+      const message = JSON.parse(delivery.content.toString("utf8"));
+      if (message.schema_version !== "1.0") throw new Error("Invalid schema");
+      // Validar que la película no exista (fuzzy match: mismo título + año)
+      const escapedTitle = String(message.title).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const existing = await db.collection("movies").findOne({
+        title: { $regex: `^${escapedTitle}$`, $options: "i" },
+        ...(message.year ? { year: message.year } : {})
+      });
+      let status = "pending";
+      let reason = "Pendiente de revisión";
+      if (existing) {
+        status = "rejected";
+        reason = `Ya existe: ${existing.title} (${existing.year})`;
+      }
+      const suggestion = {
+        _id: message.suggestion_id,
+        user_id: message.user_id,
+        title: message.title,
+        year: message.year || null,
+        comment: message.comment,
+        status,
+        reason,
+        matched_movie_id: existing?._id?.toString() || null,
+        created_at: new Date(message.received_at || Date.now()),
+        processed_at: new Date()
+      };
+      await db.collection("movie_suggestions").insertOne(suggestion);
+      rabbitChannel.ack(delivery);
+      console.log(`Processed suggestion ${message.suggestion_id}: ${status}`);
+    } catch (error) {
+      rabbitChannel.nack(delivery, false, false);
+      console.error("Suggestion processing failed", error.message);
+    }
+  }, { noAck: false });
+
   console.log(`Worker consuming ${queueName}`);
 }
 
 process.on("SIGTERM", async () => {
-  if (rabbitChannel) await rabbitChannel.close().catch(() => {});
-  if (rabbitConnection) await rabbitConnection.close().catch(() => {});
-  if (mongoClient) await mongoClient.close().catch(() => {});
+  if (rabbitChannel) await rabbitChannel.close().catch(() => { });
+  if (rabbitConnection) await rabbitConnection.close().catch(() => { });
+  if (mongoClient) await mongoClient.close().catch(() => { });
   process.exit(0);
 });
 
