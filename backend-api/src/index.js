@@ -2,6 +2,7 @@ const express = require("express");
 const { MongoClient, ObjectId } = require("mongodb");
 const amqp = require("amqplib");
 const { performance } = require("node:perf_hooks");
+const { buildCatalogContext, buildSystemPrompt, normalizeChatMessages, requestGroqAnswer } = require("./chat-service");
 
 const app = express();
 app.use(express.json({ limit: "32kb" }));
@@ -12,6 +13,8 @@ const interactionsQueue = process.env.RABBITMQ_USER_INTERACTIONS_QUEUE || "user_
 const recommendationUrl = process.env.RECOMMENDATION_URL || "http://recommendation-service:3100";
 const recommendationTimeoutMs = Number.parseInt(process.env.RECOMMENDATION_TIMEOUT_MS || "1000", 10);
 const mongoMaxPoolSize = Number.parseInt(process.env.MONGODB_MAX_POOL_SIZE || "20", 10);
+const groqChatApiKey = (process.env.GROQ_CHAT_API_KEY || "").trim();
+const groqChatModel = process.env.GROQ_CHAT_MODEL || "openai/gpt-oss-120b";
 
 let db;
 let mongoClient;
@@ -274,6 +277,60 @@ app.get("/recommendations/:user_id", async (request, response) => {
     console.error("Recommendation service request failed", error.message);
     response.set("Server-Timing", `gateway;dur=${Number((performance.now() - startedAt).toFixed(3))}`);
     response.status(502).json({ error: "Recommendation service unavailable" });
+  }
+});
+
+app.post("/chat", async (request, response) => {
+  let messages;
+  try {
+    messages = normalizeChatMessages(request.body?.messages);
+  } catch (error) {
+    return response.status(error.statusCode || 400).json({ error: error.message });
+  }
+
+  if (!groqChatApiKey) {
+    return response.status(503).json({ error: "El chat no está configurado. Añade GROQ_CHAT_API_KEY al archivo .env." });
+  }
+
+  let pageMovieId = null;
+  if (request.body?.movieId !== undefined && request.body.movieId !== null) {
+    if (typeof request.body.movieId !== "string" || !ObjectId.isValid(request.body.movieId)) {
+      return response.status(400).json({ error: "movieId inválido" });
+    }
+    pageMovieId = new ObjectId(request.body.movieId);
+  }
+
+  let context;
+  try {
+    context = await buildCatalogContext(db, messages.at(-1).content, pageMovieId);
+  } catch (error) {
+    console.error("Chat catalog context failed", error.message);
+    return response.status(500).json({ error: "No se pudo consultar el catálogo para responder." });
+  }
+
+  try {
+    const answer = await requestGroqAnswer(
+      groqChatApiKey,
+      groqChatModel,
+      messages,
+      buildSystemPrompt(context)
+    );
+    return response.json({ answer });
+  } catch (error) {
+    console.error("Groq chat request failed", error.message);
+    if (error.name === "TimeoutError") {
+      return response.status(504).json({ error: "Groq tardó demasiado en responder. Inténtalo de nuevo." });
+    }
+    if (error.statusCode === 429) {
+      return response.status(503).json({ error: "Se alcanzó el límite de Groq. Espera un momento e inténtalo de nuevo." });
+    }
+    if (error.statusCode === 404) {
+      return response.status(502).json({ error: "El modelo de Groq configurado no está disponible. Revisa GROQ_CHAT_MODEL en .env." });
+    }
+    if (error.statusCode === 401 || error.statusCode === 403) {
+      return response.status(503).json({ error: "Groq rechazó la clave. Revisa GROQ_CHAT_API_KEY en .env." });
+    }
+    return response.status(502).json({ error: "No se pudo obtener una respuesta del asistente." });
   }
 });
 

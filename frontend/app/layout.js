@@ -1,6 +1,7 @@
 import "./globals.css";
 import Image from "next/image";
 import { Bebas_Neue, Manrope } from "next/font/google";
+import ChatAssistant from "../components/ChatAssistant";
 
 const manrope = Manrope({
   subsets: ["latin"],
@@ -49,6 +50,7 @@ export default function RootLayout({ children }) {
           </details>
         </header>
         {children}
+        <ChatAssistant />
         <footer className="site-footer">
           <a className="footer-brand" href="/" aria-label="Volver al inicio">
             <Image src="/logo.svg" alt="FLIX26" width={158} height={40} />

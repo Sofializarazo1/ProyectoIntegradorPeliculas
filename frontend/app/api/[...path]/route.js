@@ -11,7 +11,7 @@ async function proxy(request, context) {
     method: request.method,
     headers,
     cache: "no-store",
-    signal: AbortSignal.timeout(10000)
+    signal: AbortSignal.timeout(path[0] === "chat" ? 45000 : 10000)
   };
   if (request.method !== "GET" && request.method !== "HEAD") {
     init.body = await request.arrayBuffer();

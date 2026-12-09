@@ -50,6 +50,8 @@ services:
       RABBITMQ_USER_INTERACTIONS_QUEUE: ${RABBITMQ_USER_INTERACTIONS_QUEUE:-user_interactions}
       RECOMMENDATION_URL: ${RECOMMENDATION_URL:-http://recommendation-service:${RECOMMENDATION_PORT:-3100}}
       RECOMMENDATION_TIMEOUT_MS: ${RECOMMENDATION_TIMEOUT_MS:-1000}
+      GROQ_CHAT_API_KEY: ${GROQ_CHAT_API_KEY:-}
+      GROQ_CHAT_MODEL: ${GROQ_CHAT_MODEL:-openai/gpt-oss-120b}
     networks:
       - backend-net
       - frontend-net
