@@ -24,8 +24,7 @@ export default function MovieDetailPage({ params }) {
   const [userId, setUserId] = useState("usr_0001");
   const [hasSpoilers, setHasSpoilers] = useState(false);
   const [votedReviews, setVotedReviews] = useState({});
-  const [isInWatchlist, setIsInWatchlist] = useState(false); // <-- AGREGÁ ESTO ACÁ
-
+  const [isInWatchlist, setIsInWatchlist] = useState(false);
 
   const [translatedReviews, setTranslatedReviews] = useState({});
   const [translatingReviews, setTranslatingReviews] = useState({});
@@ -93,7 +92,6 @@ export default function MovieDetailPage({ params }) {
   }, [id, userId]);
 
   async function handleVote(reviewId) {
-    // Si ya votó, no hacemos nada (o podríamos dejar desvotar, pero lo haremos simple)
     if (votedReviews[reviewId]) return;
 
     try {
@@ -106,7 +104,6 @@ export default function MovieDetailPage({ params }) {
 
       if (response.ok) {
         setVotedReviews(prev => ({ ...prev, [reviewId]: true }));
-        // Refrescamos la película para actualizar el contador de votos
         loadMovie().catch((err) => console.error(err));
       }
     } catch (error) {
@@ -123,8 +120,6 @@ export default function MovieDetailPage({ params }) {
       alert("Error al modificar la watchlist");
     }
   }
-
-
 
   async function submitInteraction(event) {
     event.preventDefault();
@@ -152,7 +147,6 @@ export default function MovieDetailPage({ params }) {
   }
 
   async function handleTranslateReview(reviewId, originalText) {
-    // Si ya está traducida, volvemos al original
     if (translatedReviews[reviewId]) {
       setTranslatedReviews(prev => ({ ...prev, [reviewId]: null }));
       return;
@@ -283,7 +277,6 @@ export default function MovieDetailPage({ params }) {
                       👍 Útil ({review.votes_count || 0})
                     </button>
                   </div>
-
 
                   <time>{review.date ? new Date(review.date).toLocaleDateString("es-AR") : ""}</time>
                 </article>

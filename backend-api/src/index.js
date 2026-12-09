@@ -343,6 +343,7 @@ app.post("/interactions", async (request, response, next) => {
       return response.status(400).json({ error: "A rating or comment is required" });
     }
     if (!rabbitChannel) return response.status(503).json({ error: "Message broker unavailable" });
+    
     const message = {
       schema_version: "1.0",
       message_id: new ObjectId().toHexString(),
@@ -637,9 +638,9 @@ async function start() {
 }
 
 process.on("SIGTERM", async () => {
-  if (rabbitChannel) await rabbitChannel.close().catch(() => {});
-  if (rabbitConnection) await rabbitConnection.close().catch(() => {});
-  if (mongoClient) await mongoClient.close().catch(() => {});
+  if (rabbitChannel) await rabbitChannel.close().catch(() => { });
+  if (rabbitConnection) await rabbitConnection.close().catch(() => { });
+  if (mongoClient) await mongoClient.close().catch(() => { });
   process.exit(0);
 });
 
