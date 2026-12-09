@@ -22,6 +22,10 @@ export default function MovieDetailPage({ params }) {
   const [similarLoading, setSimilarLoading] = useState(false);
   const [similarError, setSimilarError] = useState("");
   const [userId, setUserId] = useState("usr_0001");
+  const [hasSpoilers, setHasSpoilers] = useState(false);
+  const [votedReviews, setVotedReviews] = useState({});
+  const [isInWatchlist, setIsInWatchlist] = useState(false); // <-- AGREGÁ ESTO ACÁ
+
 
   const [translatedReviews, setTranslatedReviews] = useState({});
   const [translatingReviews, setTranslatingReviews] = useState({});
@@ -77,6 +81,51 @@ export default function MovieDetailPage({ params }) {
     return () => { active = false; };
   }, [id, unlocked]);
 
+  useEffect(() => {
+    if (!id || !userId) return;
+    fetch(`/api/watchlist/${userId}`)
+      .then(r => r.json())
+      .then(data => {
+        const found = data.items?.some(item => item.movie_id === id);
+        setIsInWatchlist(!!found);
+      })
+      .catch(console.error);
+  }, [id, userId]);
+
+  async function handleVote(reviewId) {
+    // Si ya votó, no hacemos nada (o podríamos dejar desvotar, pero lo haremos simple)
+    if (votedReviews[reviewId]) return;
+
+    try {
+      const response = await fetch(`/api/reviews/${reviewId}/vote`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_id: userId })
+      });
+      const payload = await response.json();
+
+      if (response.ok) {
+        setVotedReviews(prev => ({ ...prev, [reviewId]: true }));
+        // Refrescamos la película para actualizar el contador de votos
+        loadMovie().catch((err) => console.error(err));
+      }
+    } catch (error) {
+      console.error("Error al votar", error);
+    }
+  }
+
+  async function toggleWatchlist() {
+    try {
+      const res = await fetch(`/api/watchlist/${userId}/${id}`, { method: "POST" });
+      const data = await res.json();
+      setIsInWatchlist(data.added);
+    } catch (err) {
+      alert("Error al modificar la watchlist");
+    }
+  }
+
+
+
   async function submitInteraction(event) {
     event.preventDefault();
     setError("");
@@ -86,12 +135,13 @@ export default function MovieDetailPage({ params }) {
       const response = await fetch("/api/interactions", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ user_id: userId, movie_id: id, ...(rating ? { rating } : {}), ...(comment.trim() ? { comment: comment.trim() } : {}) })
+        body: JSON.stringify({ user_id: userId, movie_id: id, ...(rating ? { rating } : {}), ...(comment.trim() ? { comment: comment.trim() } : {}), has_spoilers: hasSpoilers })
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "No se pudo enviar la reseña.");
       setMessage("¡Recibido! Tu reseña está en proceso y aparecerá al guardarse.");
       setRating(0);
+      setHasSpoilers(false);
       setComment("");
       window.setTimeout(() => loadMovie().catch((loadError) => setError(loadError.message)), 1000);
     } catch (submitError) {
@@ -142,6 +192,12 @@ export default function MovieDetailPage({ params }) {
         <div className="detail-copy">
           <p className="eyebrow">{Array.isArray(movie.genres) ? movie.genres.join(" · ").toUpperCase() : "DCIC FLIX"}</p>
           <h1>{movie.title}</h1>
+          <button 
+            onClick={toggleWatchlist} 
+            style={{ padding: "8px 16px", marginTop: "12px", borderRadius: "6px", cursor: "pointer", background: isInWatchlist ? "#333" : "transparent", color: "#fff", border: "1px solid #fff" }}
+          >
+            {isInWatchlist ? "✓ En tu lista (Por ver)" : "+ Agregar a Por ver"}
+          </button>
           <p className="detail-facts">{movie.year || "Año desconocido"}{movie.runtime ? ` · ${movie.runtime} min` : ""}{movie.rated ? ` · ${movie.rated}` : ""}</p>
           {movie.plot && <p className="detail-plot">{movie.plot}</p>}
           {movie.directors?.length > 0 && <p className="detail-director"><span>DIRECCIÓN</span>{movie.directors.join(", ")}</p>}
@@ -179,7 +235,25 @@ export default function MovieDetailPage({ params }) {
                     <strong>{review.user_name || review.user_id || "Espectador"}</strong>
                     <span>{formatReviewRating(review.rating)}</span>
                   </div>
-                  <p>{currentText || "Dejó una puntuación sin comentario."}</p>
+                  {review.has_spoilers ? (
+                    <div>
+                      <p style={{ filter: "blur(5px)", userSelect: "none", cursor: "pointer" }} title="Hacé clic para revelar">
+                        {currentText || "Dejó una puntuación sin comentario."}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.target.previousElementSibling.style.filter = "none";
+                          e.target.style.display = "none";
+                        }}
+                        style={{ fontSize: "12px", background: "transparent", border: "1px solid #555", color: "#ccc", padding: "4px 8px", borderRadius: "4px", cursor: "pointer", marginBottom: "8px" }}
+                      >
+                        ⚠️ Mostrar spoiler
+                      </button>
+                    </div>
+                  ) : (
+                    <p>{currentText || "Dejó una puntuación sin comentario."}</p>
+                  )}
 
                   {review.comment && (
                     <button
@@ -191,6 +265,25 @@ export default function MovieDetailPage({ params }) {
                       {translatingReviews[review._id] ? "Traduciendo..." : isTranslated ? "Ver original en inglés" : "🌐 Traducir al español"}
                     </button>
                   )}
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
+                    <button
+                      type="button"
+                      onClick={() => handleVote(review._id)}
+                      disabled={votedReviews[review._id]}
+                      style={{
+                        fontSize: "12px",
+                        background: votedReviews[review._id] ? "#4CAF50" : "transparent",
+                        border: "1px solid #555",
+                        color: votedReviews[review._id] ? "#fff" : "#ccc",
+                        padding: "4px 8px",
+                        borderRadius: "4px",
+                        cursor: votedReviews[review._id] ? "default" : "pointer"
+                      }}
+                    >
+                      👍 Útil ({review.votes_count || 0})
+                    </button>
+                  </div>
+
 
                   <time>{review.date ? new Date(review.date).toLocaleDateString("es-AR") : ""}</time>
                 </article>
@@ -216,6 +309,18 @@ export default function MovieDetailPage({ params }) {
             <label className="form-label">Comentario
               <textarea value={comment} onChange={(event) => setComment(event.target.value)} maxLength={1000} rows={4} placeholder="¿Qué te pareció la película?" disabled={!unlocked} />
             </label>
+
+            {/* 👇 EL CHECKBOX VA AQUÍ 👇 */}
+            <label className="form-label" style={{ display: "flex", alignItems: "center", gap: "8px", cursor: "pointer", marginBottom: "16px" }}>
+              <input
+                type="checkbox"
+                checked={hasSpoilers}
+                onChange={(event) => setHasSpoilers(event.target.checked)}
+                style={{ width: "16px", height: "16px", cursor: "pointer" }}
+              />
+              <span>Esta reseña contiene spoilers</span>
+            </label>
+            {/* 👆 FIN DEL CHECKBOX 👆 */}
             {!unlocked && <p className="form-hint">Disponible cuando termine la curación de datos.</p>}
             {message && <p className="success-message" role="status">{message}</p>}
             {error && <p className="error-message" role="alert">{error}</p>}

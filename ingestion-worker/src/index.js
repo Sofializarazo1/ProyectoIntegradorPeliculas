@@ -64,10 +64,15 @@ async function processMessage(message) {
     const update = {
       user_id: message.user_id,
       movie_id: movieId,
-      date: now
+      date: now,
+      has_spoilers: message.has_spoilers || false
     };
     if (message.rating !== undefined) update.rating = message.rating;
     if (message.comment !== undefined) update.comment = message.comment;
+
+    if (message.rating || message.comment) {
+      await db.collection("watchlist").deleteOne({ user_id: message.user_id, movie_id: movieId });
+    }
 
     await db.collection("reviews").updateOne(
       { user_id: message.user_id, movie_id: movieId },

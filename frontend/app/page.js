@@ -121,7 +121,10 @@ export default function HomePage() {
     loadStatus();
     const timer = window.setInterval(loadStatus, 2500);
     const savedUser = window.localStorage.getItem("dcic-user-id");
-    if (savedUser && /^usr_(\d{4})$/.test(savedUser)) setUserId(savedUser);
+    if (savedUser && /^usr_(\d{4})$/.test(savedUser)) {
+      setUserId(savedUser);
+      setInputValue(savedUser.slice(4));
+    }
     return () => window.clearInterval(timer);
   }, [loadStatus]);
 
@@ -266,60 +269,65 @@ export default function HomePage() {
       <section className="recommendation-section section-shell" id="recommendations">
         <div className="section-heading">
           <div><p className="eyebrow">SELECCIÓN PERSONAL</p><h2>Hechas para <span className="accent-text">ti.</span></h2></div>
-          <label className="user-picker" id="profile">
-            <span>PERFIL</span>
-            <div className="user-picker__input" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-              <span>usr_</span>
-              <input
-                aria-label="Número de usuario"
-                value={inputValue}
-                onChange={(event) => {
-                  const raw = event.target.value.replace(/\D/g, "").slice(0, 4);
-                  setInputValue(raw);
-                }}
-                onBlur={(event) => {
-                  let raw = event.target.value.replace(/\D/g, "");
-                  if (raw === "") raw = "1";
-                  const number = Math.min(Math.max(Number(raw), 1), 2000);
-                  selectUser(String(number));
-                  setInputValue(String(number).padStart(4, "0"));
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.target.blur();
-                  }
-                }}
-                inputMode="numeric"
-                maxLength={4}
-                style={{ width: "60px", textAlign: "center" }}
-              />
+          <div style={{ display: "flex", alignItems: "center" }}>
+            <label className="user-picker" id="profile" style={{ margin: 0 }}>
+              <span>PERFIL</span>
+              <div className="user-picker__input" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                <span>usr_</span>
+                <input
+                  aria-label="Número de usuario"
+                  value={inputValue}
+                  onChange={(event) => {
+                    const raw = event.target.value.replace(/\D/g, "").slice(0, 4);
+                    setInputValue(raw);
+                  }}
+                  onBlur={(event) => {
+                    let raw = event.target.value.replace(/\D/g, "");
+                    if (raw === "") raw = "1";
+                    const number = Math.min(Math.max(Number(raw), 1), 2000);
+                    selectUser(String(number));
+                    setInputValue(String(number).padStart(4, "0"));
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.target.blur();
+                    }
+                  }}
+                  inputMode="numeric"
+                  maxLength={4}
+                  style={{ width: "60px", textAlign: "center" }}
+                />
 
-              <button
-                type="button"
-                onClick={() => {
-                  const current = Number(inputValue) || 1;
-                  const prev = Math.max(current - 1, 1);
-                  selectUser(String(prev));
-                  setInputValue(String(prev).padStart(4, "0"));
-                }}
-                style={{ cursor: "pointer", padding: "0 6px", border: "1px solid #ccc", borderRadius: "4px", background: "#fff" }}
-              >
-                ◀
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const current = Number(inputValue) || 1;
-                  const next = Math.min(current + 1, 2000);
-                  selectUser(String(next));
-                  setInputValue(String(next).padStart(4, "0"));
-                }}
-                style={{ cursor: "pointer", padding: "0 6px", border: "1px solid #ccc", borderRadius: "4px", background: "#fff" }}
-              >
-                ▶
-              </button>
-            </div>
-          </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const current = Number(inputValue) || 1;
+                    const prev = Math.max(current - 1, 1);
+                    selectUser(String(prev));
+                    setInputValue(String(prev).padStart(4, "0"));
+                  }}
+                  style={{ cursor: "pointer", padding: "0 6px", border: "1px solid #ccc", borderRadius: "4px", background: "#fff" }}
+                >
+                  ◀
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const current = Number(inputValue) || 1;
+                    const next = Math.min(current + 1, 2000);
+                    selectUser(String(next));
+                    setInputValue(String(next).padStart(4, "0"));
+                  }}
+                  style={{ cursor: "pointer", padding: "0 6px", border: "1px solid #ccc", borderRadius: "4px", background: "#fff" }}
+                >
+                  ▶
+                </button>
+              </div>
+            </label>
+            <a href="/perfil" style={{ marginLeft: "16px", background: "#4CAF50", color: "#fff", padding: "8px 16px", borderRadius: "6px", textDecoration: "none", fontSize: "14px", fontWeight: "bold", display: "inline-block" }}>
+              Mi Perfil
+            </a>
+          </div>
         </div>
         {!ready ? (
           <div className="recommendation-locked"><span className="lock-icon" aria-hidden="true">⌑</span><div><strong>Tu selección se está preparando</strong><p>Las recomendaciones aparecen cuando la curación y el índice estén listos.</p></div></div>

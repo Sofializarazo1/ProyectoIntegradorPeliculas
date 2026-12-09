@@ -128,8 +128,22 @@ app.get("/movies/:id", async (request, response, next) => {
     if (!ObjectId.isValid(request.params.id)) return response.status(404).json({ error: "Movie not found" });
     const movie = await db.collection("movies").findOne({ _id: new ObjectId(request.params.id) });
     if (!movie) return response.status(404).json({ error: "Movie not found" });
+    
     const reviews = await db.collection("reviews").find({ movie_id: movie._id }).sort({ date: -1 }).limit(100).toArray();
-    response.json({ movie, reviews });
+    
+    const reviewIds = reviews.map(r => r._id.toString());
+    const votes = await db.collection("review_votes").aggregate([
+      { $match: { review_id: { $in: reviewIds } } },
+      { $group: { _id: "$review_id", count: { $sum: 1 } } }
+    ]).toArray();
+    const votesMap = new Map(votes.map(v => [v._id, v.count]));
+
+    const reviewsWithVotes = reviews.map(r => ({
+      ...r,
+      votes_count: votesMap.get(r._id.toString()) || 0
+    }));
+    
+    response.json({ movie, reviews: reviewsWithVotes });
   } catch (error) {
     next(error);
   }
@@ -159,6 +173,129 @@ app.get("/movies/:id/similar", async (request, response) => {
   }
 });
 
+// ── FEATURE: Watchlist (Por ver) ──
+
+app.get("/watchlist/:user_id", async (request, response, next) => {
+  try {
+    const { user_id } = request.params;
+    if (!/^usr_(\d{4})$/.test(user_id)) return response.status(400).json({ error: "Invalid user_id" });
+    
+    const watchlistItems = await db.collection("watchlist").find({ user_id }).toArray();
+    const movieIds = watchlistItems.map(item => new ObjectId(item.movie_id));
+    
+    const movies = await db.collection("movies").find({ _id: { $in: movieIds } }).toArray();
+    const moviesMap = new Map(movies.map(m => [m._id.toString(), m]));
+
+    const result = watchlistItems.map(item => ({
+      ...item,
+      movie: moviesMap.get(item.movie_id) || null
+    })).filter(item => item.movie !== null);
+
+    response.json({ items: result });
+  } catch (error) { next(error); }
+});
+
+app.post("/watchlist/:user_id/:movie_id", async (request, response, next) => {
+  try {
+    const { user_id, movie_id } = request.params;
+    if (!/^usr_(\d{4})$/.test(user_id)) return response.status(400).json({ error: "Invalid user_id" });
+    if (!ObjectId.isValid(movie_id)) return response.status(400).json({ error: "Invalid movie_id" });
+
+    const existing = await db.collection("watchlist").findOne({ user_id, movie_id });
+
+    if (existing) {
+      await db.collection("watchlist").deleteOne({ user_id, movie_id });
+      response.json({ added: false });
+    } else {
+      await db.collection("watchlist").insertOne({ user_id, movie_id, created_at: new Date() });
+      response.json({ added: true });
+    }
+  } catch (error) { next(error); }
+});
+
+// ── FEATURE: Estadísticas del Perfil ──
+app.get("/profile/:user_id", async (request, response, next) => {
+  try {
+    const { user_id } = request.params;
+    if (!/^usr_(\d{4})$/.test(user_id)) return response.status(400).json({ error: "Invalid user_id" });
+
+    const reviews = await db.collection("reviews").find({ 
+      user_id, 
+      rating: { $gte: 1, $lte: 5 },
+      movie_id: { $type: "objectId" } 
+    }).toArray();
+    
+    const watchlistCount = await db.collection("watchlist").countDocuments({ user_id });
+
+    const totalReviews = reviews.length;
+    let avgRating = 0;
+    let genreCounts = {};
+
+    if (totalReviews > 0) {
+      const sum = reviews.reduce((acc, r) => acc + (Number(r.rating) || 0), 0);
+      avgRating = (sum / totalReviews).toFixed(1);
+      
+      const movieIds = reviews.map(r => r.movie_id);
+      const movies = await db.collection("movies").find(
+        { _id: { $in: movieIds } }, 
+        { projection: { genres: 1 } }
+      ).toArray();
+      
+      movies.forEach(m => {
+        (m.genres || []).forEach(g => {
+          genreCounts[g] = (genreCounts[g] || 0) + 1;
+        });
+      });
+    }
+
+    const topGenres = Object.entries(genreCounts).sort((a, b) => b[1] - a[1]).slice(0, 3).map(g => g[0]);
+
+    response.json({
+      total_reviews: totalReviews,
+      avg_rating: Number(avgRating),
+      top_genres: topGenres,
+      watchlist_count: watchlistCount
+    });
+  } catch (error) {
+    console.error("Profile stats error:", error);
+    next(error);
+  }
+});
+
+// ── FEATURE: Reseñas del Perfil ──
+app.get("/profile/:user_id/reviews", async (request, response, next) => {
+  try {
+    const { user_id } = request.params;
+    if (!/^usr_(\d{4})$/.test(user_id)) return response.status(400).json({ error: "Invalid user_id" });
+
+    const reviews = await db.collection("reviews").find({ 
+      user_id,
+      movie_id: { $type: "objectId" }
+    }).sort({ date: -1 }).toArray();
+
+    if (reviews.length === 0) {
+      return response.json({ items: [] });
+    }
+
+    const movieIds = reviews.map(r => r.movie_id);
+    const movies = await db.collection("movies").find(
+      { _id: { $in: movieIds } },
+      { projection: { title: 1, poster: 1, year: 1 } }
+    ).toArray();
+
+    const moviesMap = new Map(movies.map(m => [m._id.toString(), m]));
+
+    const result = reviews.map(review => ({
+      ...review,
+      movie: moviesMap.get(review.movie_id.toString()) || null
+    })).filter(item => item.movie !== null);
+
+    response.json({ items: result });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.get("/users", async (request, response, next) => {
   try {
     const page = positiveInteger(request.query.page, 1);
@@ -182,7 +319,7 @@ app.post("/interactions", async (request, response, next) => {
         detail: "Interactions are locked until data cleaning and recommendation indexing are complete"
       });
     }
-    const { user_id, movie_id, rating, comment } = request.body || {};
+    const { user_id, movie_id, rating, comment, has_spoilers } = request.body || {};
     if (typeof user_id !== "string" || !/^usr_(\d{4})$/.test(user_id)) {
       return response.status(400).json({ error: "Invalid user_id" });
     }
@@ -213,6 +350,7 @@ app.post("/interactions", async (request, response, next) => {
       movie_id,
       rating,
       comment: cleanComment,
+      has_spoilers: Boolean(has_spoilers), 
       received_at: new Date().toISOString()
     };
     await rabbitChannel.sendToQueue(interactionsQueue, Buffer.from(JSON.stringify(message)), {
@@ -221,6 +359,31 @@ app.post("/interactions", async (request, response, next) => {
       messageId: message.message_id
     });
     response.status(202).json({ accepted: true, message_id: message.message_id });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ── FEATURE: Votar reseña como Útil ──
+app.post("/reviews/:review_id/vote", async (request, response, next) => {
+  try {
+    const { review_id } = request.params;
+    const { user_id } = request.body;
+
+    if (typeof user_id !== "string" || !/^usr_(\d{4})$/.test(user_id)) {
+      return response.status(400).json({ error: "Invalid user_id" });
+    }
+
+    const votes = db.collection("review_votes");
+    const existing = await votes.findOne({ review_id, user_id });
+
+    if (existing) {
+      await votes.deleteOne({ review_id, user_id });
+      response.json({ voted: false });
+    } else {
+      await votes.insertOne({ review_id, user_id, created_at: new Date() });
+      response.json({ voted: true });
+    }
   } catch (error) {
     next(error);
   }
@@ -279,6 +442,7 @@ app.get("/recommendations/:user_id", async (request, response) => {
     response.status(502).json({ error: "Recommendation service unavailable" });
   }
 });
+
 
 app.post("/chat", async (request, response) => {
   let messages;
@@ -354,7 +518,6 @@ app.post("/identify", async (request, response) => {
   }
 });
 
-
 // ── FEATURE: Sandbox para probar el LLM en vivo (proxy) ──
 app.post("/sandbox/impute", async (request, response) => {
   const startedAt = performance.now();
@@ -363,7 +526,7 @@ app.post("/sandbox/impute", async (request, response) => {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(request.body),
-      signal: AbortSignal.timeout(15000) // 15s para permitir LLM lento
+      signal: AbortSignal.timeout(15000)
     });
     const body = await upstream.json().catch(() => ({ error: "Invalid response" }));
     response.set("Server-Timing", `gateway;dur=${Number((performance.now() - startedAt).toFixed(3))}`);
@@ -381,7 +544,7 @@ app.post("/translate", async (request, response) => {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(request.body),
-      signal: AbortSignal.timeout(15000) // 15 segundos
+      signal: AbortSignal.timeout(15000)
     });
     const body = await upstream.json().catch(() => ({ error: "Invalid response" }));
     response.status(upstream.status).json(body);
@@ -391,13 +554,10 @@ app.post("/translate", async (request, response) => {
   }
 });
 
-
-
 // ── FEATURE: Sugerencias de películas faltantes ──
 app.post("/suggestions", async (request, response, next) => {
   try {
     const { user_id, title, year, comment } = request.body || {};
-    // Validar user_id
     if (typeof user_id !== "string" || !/^usr_(\d{4})$/.test(user_id)) {
       return response.status(400).json({ error: "Invalid user_id" });
     }
@@ -405,21 +565,17 @@ app.post("/suggestions", async (request, response, next) => {
     if (userNumber < 1 || userNumber > 2000) {
       return response.status(400).json({ error: "Invalid user_id" });
     }
-    // Validar título
     if (typeof title !== "string" || title.trim().length < 2 || title.length > 200) {
       return response.status(400).json({ error: "El título debe tener entre 2 y 200 caracteres" });
     }
-    // Validar año (opcional)
     if (year !== undefined && (!Number.isInteger(year) || year < 1900 || year > 2026)) {
       return response.status(400).json({ error: "El año debe estar entre 1900 y 2026" });
     }
-    // Validar comentario (opcional)
     const cleanComment = sanitizeComment(comment) || "";
     if (comment !== undefined && (typeof comment !== "string" || cleanComment.length > 1000)) {
       return response.status(400).json({ error: "Comentario inválido o demasiado largo" });
     }
     if (!rabbitChannel) return response.status(503).json({ error: "Message broker unavailable" });
-    // Publicar a RabbitMQ
     const suggestionId = new ObjectId().toHexString();
     const message = {
       schema_version: "1.0",
@@ -466,7 +622,6 @@ app.get("/suggestions", async (request, response, next) => {
     next(error);
   }
 });
-
 
 app.use((error, _request, response, _next) => {
   console.error(error);
