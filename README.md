@@ -5,6 +5,14 @@ Plataforma web de catálogo cinematográfico, reseñas asincrónicas, recomendac
 
 La entrega se inicia con docker compose up --build; MongoDB importa el dataset montado en dataset/ cuando el volumen está vacío.
 
+# Integrantes: 
+
+Camila Amara.
+Sofia Lizarazo.
+Angie Mateus.
+Laura Vargas.
+
+
 ## Arquitectura
 
     Navegador
