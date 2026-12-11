@@ -53,32 +53,48 @@ function titleCase(value) {
   return String(value).trim().toLowerCase().replace(/\b\p{L}/gu, (letter) => letter.toUpperCase());
 }
 
+function normalizeTitle(value) {
+  const normalized = String(value || "")
+    .normalize("NFKC")
+    .replace(/\s+/g, " ")
+    .trim();
+  return normalized || null;
+}
+
 function normalizeYear(value, released) {
-  if (typeof value === "number" && Number.isInteger(value)) return value;
+  const isPlausibleYear = (year) => Number.isInteger(year) && year >= 1888 && year <= 2100;
+  if (typeof value === "number" && isPlausibleYear(value)) return value;
   if (typeof value === "string") {
     const match = value.match(/\b(\d{4})\b/);
-    if (match) return Number.parseInt(match[1], 10);
+    if (match) {
+      const year = Number.parseInt(match[1], 10);
+      if (isPlausibleYear(year)) return year;
+    }
   }
   if (released instanceof Date && !Number.isNaN(released.getTime())) {
-    return released.getUTCFullYear();
+    const year = released.getUTCFullYear();
+    if (isPlausibleYear(year)) return year;
   }
   return null;
 }
 
 function normalizeRuntime(value) {
   if (value === null || value === undefined) return null;
-  if (typeof value === "number") return value < 0 ? Math.abs(Math.trunc(value)) : Math.trunc(value);
+  if (typeof value === "number") {
+    const runtime = Math.abs(Math.trunc(value));
+    return runtime > 0 ? runtime : null;
+  }
   const match = String(value).match(/\d+/);
   if (!match) return null;
   const parsed = Number.parseInt(match[0], 10);
-  return parsed < 0 ? Math.abs(parsed) : parsed;
+  return parsed > 0 ? parsed : null;
 }
 
 function normalizeGenres(value) {
   if (Array.isArray(value)) {
     return [...new Set(value.flatMap((item) => String(item).split(/[\/|,]/)).map(titleCase).filter(Boolean))];
   }
-  if (typeof value !== "string") return null;
+  if (typeof value !== "string") return [];
   return [...new Set(value.split(/[\/|,]/).map(titleCase).filter(Boolean))];
 }
 
@@ -312,6 +328,11 @@ async function cleanMovies() {
   const cleanedMovies = await db.collection("movies").find({}).toArray();
   for (const movie of cleanedMovies) {
     const update = {};
+    const title = normalizeTitle(movie.title);
+    if (title !== movie.title) {
+      update.title = title;
+      await addAudit("title", "movies", movie._id.toHexString(), "title", movie.title, title, "normalize_unicode_whitespace");
+    }
     const year = normalizeYear(movie.year, movie.released);
     if (typeof movie.year !== "number" || movie.year !== year) {
       update.year = year;
@@ -438,7 +459,17 @@ async function cleanReviews(executionDate) {
     }
   } else {
     if (ambiguousRatings.length > 0 && providers.length === 0) {
-      throw new Error("Ambiguous ratings remain but no LLM provider has configured credentials");
+      for (const review of ambiguousRatings) {
+        const localResult = localLexiconRating(review.comment);
+        await saveRatingImputation(review, {
+          ...localResult,
+          provider: "local-lexicon",
+          method: "local_lexicon",
+          model: null,
+          fallback_reason: "LLM_PROVIDER is configured but no provider has credentials"
+        });
+      }
+      ambiguousRatings.length = 0;
     }
     const batches = splitIntoBatches(ambiguousRatings, llmBatchSize);
     for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {

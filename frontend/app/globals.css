@@ -413,7 +413,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .chat-assistant__message--user { align-self: flex-end; border-color: rgba(143, 227, 212, .3); border-radius: 12px 12px 3px 12px; background: rgba(25, 82, 85, .42); }
 .chat-assistant__typing { align-self: flex-start; margin: 0; color: var(--glow); font-size: 11px; }
 .chat-assistant__error { margin: 0; padding: 9px 16px; color: #f0a095; font-size: 11px; line-height: 1.5; }
-.chat-assistant__form { display: flex; align-items: end; gap: 8px; padding: 12px; border-top: 1px solid var(--border); }
+.chat-assistant__form { display: flex; align-items: flex-end; gap: 8px; padding: 12px; border-top: 1px solid var(--border); }
 .chat-assistant__form textarea { width: 100%; min-height: 44px; max-height: 100px; resize: vertical; padding: 11px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-2); color: var(--text); font-size: 12px; line-height: 1.5; }
 .chat-assistant__form textarea::placeholder { color: var(--muted); }
 .chat-assistant__form > button { display: grid; width: 42px; height: 42px; flex: 0 0 auto; place-items: center; border: 1px solid rgba(143, 227, 212, .45); border-radius: 10px; background: var(--surface-2); color: var(--glow); font-size: 20px; }

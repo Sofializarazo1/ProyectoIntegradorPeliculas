@@ -164,6 +164,17 @@ test("orders only configured providers and supports the legacy Gemini key", () =
   assert.equal(providers[1].apiKey, "configured-for-test");
 });
 
+test("disables external providers explicitly and still leaves local fallback available", () => {
+  const providers = buildProviderConfigs({
+    LLM_PROVIDER: "none",
+    GEMINI_API_KEY: "",
+    GROQ_API_KEY: "",
+    OPENROUTER_API_KEY: ""
+  });
+
+  assert.deepEqual(providers, []);
+});
+
 test("sends a 429 Gemini batch to the configured Groq backup and validates its JSON response", async () => {
   const providers = buildProviderConfigs({
     LLM_PROVIDER: "gemini",

@@ -359,6 +359,7 @@ app.post("/interactions", async (request, response, next) => {
       contentType: "application/json",
       messageId: message.message_id
     });
+    await rabbitChannel.waitForConfirms();
     response.status(202).json({ accepted: true, message_id: message.message_id });
   } catch (error) {
     next(error);
@@ -368,6 +369,13 @@ app.post("/interactions", async (request, response, next) => {
 // ── FEATURE: Votar reseña como Útil ──
 app.post("/reviews/:review_id/vote", async (request, response, next) => {
   try {
+    const state = await db.collection("system_state").findOne({ _id: "system_state" });
+    if (!state || state.data_cleaned !== true || state.recommender_ready !== true) {
+      return response.status(423).json({
+        error: "System is not ready",
+        detail: "Review votes are locked until data cleaning and recommendation indexing are complete"
+      });
+    }
     const { review_id } = request.params;
     const { user_id } = request.body;
 
@@ -593,6 +601,7 @@ app.post("/suggestions", async (request, response, next) => {
       contentType: "application/json",
       messageId: suggestionId
     });
+    await rabbitChannel.waitForConfirms();
     response.status(202).json({ accepted: true, suggestion_id: suggestionId });
   } catch (error) {
     next(error);
